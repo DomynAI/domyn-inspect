@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from datasets import load_dataset
+from filelock import FileLock
 
 # ---------------------------------------------------------------------------
 # LCB prompt constants (from lcb_runner/prompts/code_generation.py)
@@ -157,6 +158,10 @@ def decode_test_cases(raw: str) -> list:
         return json.loads(pickle.loads(zlib.decompress(base64.b64decode(raw.encode("utf-8")))))
 
 
+# The dataset's versions, one file each (test.jsonl, test2.jsonl, ...) in the pinned revision
+LCB_VERSIONS = ("v1", "v2", "v3", "v4", "v5", "v6")
+
+
 def build_version_metadata(local_path: Path) -> dict[str, str]:
     """Map to each sample of the original livecodebench dataset its corresponding version.
 
@@ -164,10 +169,9 @@ def build_version_metadata(local_path: Path) -> dict[str, str]:
     the metadata of the sample so that the samples can be filtered based on the livecodebench
     release when creating the custom task.
     """
-    v_list = ["v1", "v2", "v3", "v4", "v5", "v6"]
-    files = {v: f"test{v[1:]}.jsonl" if v != "v1" else "test.jsonl" for v in v_list}
+    files = {v: f"test{v[1:]}.jsonl" if v != "v1" else "test.jsonl" for v in LCB_VERSIONS}
     samples_version = {}
-    for v in v_list:
+    for v in LCB_VERSIONS:
         with Path(local_path / files[v]).open() as f:
             for line in f:
                 j = json.loads(line)
@@ -236,7 +240,9 @@ def build_config_json(sample: dict) -> dict:
     # final_test.py knows how to decode base64+zlib+pickle).
     config["private_test_cases"] = sample.get("private_test_cases", "[]")
 
-    config["metadata"] = sample.get("metadata", {})
+    # A JSON string, as upstream stores it: final_test.py reads func_name with json.loads(config["metadata"]), and on a
+    # dict that fails silently, so functional problems would be graded on the first public method of Solution
+    config["metadata"] = json.dumps(sample.get("metadata", {}))
 
     return config
 
@@ -263,6 +269,14 @@ def stop_at_first_failure(final_test: str) -> str:
     return final_test.replace(_TEST_LOOP_TAIL, _TEST_LOOP_TAIL + _STOP_AT_FAILURE, 1)
 
 
+# The Harbor hub task the shared files are taken from (identical in every LiveCodeBench task), pinned by content
+# digest: a digest names one immutable version, where `latest` moves with every new revision. To update it, resolve
+# `latest` with inspect_harbor's HubClient().resolve_task_version("livecodebench", "abc377_g", "latest").
+HARBOR_SHARED_TASK_REF = "sha256:6b7e8a8b18abe62b7e8e4287853189bd374e1cdaaf9ca8390a12bc0f80d07be0"
+_SHARED_FILES_URL = "https://hub.harborframework.com/api/tasks/livecodebench/abc377_g/{ref}/files/{path}"
+SHARED_FILES_TIMEOUT_SECONDS = 60
+
+
 def _load_shared_files() -> dict[str, str]:
     import requests
 
@@ -275,9 +289,9 @@ def _load_shared_files() -> dict[str, str]:
 
     shared_files = {}
     for rel_path in sample_paths:
-        url = f"https://hub.harborframework.com/api/tasks/livecodebench/abc377_g/latest/files/{rel_path}"
-        response = requests.get(url)
-        response.raise_for_status()  # Check for HTTP errors
+        url = _SHARED_FILES_URL.format(ref=HARBOR_SHARED_TASK_REF, path=rel_path)
+        response = requests.get(url, timeout=SHARED_FILES_TIMEOUT_SECONDS)
+        response.raise_for_status()  # a pinned version that no longer exists fails here, rather than build without it
         shared_files[rel_path] = response.text
 
     shared_files["tests/final_test.py"] = stop_at_first_failure(shared_files["tests/final_test.py"])
@@ -299,58 +313,63 @@ def create_task_dir(sample: dict, output_dir: Path, shared_files: dict[str, str]
     safe_name = _sanitized_question_id(question_id)
     task_dir = output_dir / safe_name
 
-    # Create directories
-    env_dir = task_dir / "environment"
-    solution_dir = task_dir / "solution"
-    tests_dir = task_dir / "tests"
-    for d in (solution_dir, tests_dir, env_dir):
-        d.mkdir(parents=True, exist_ok=True)
+    try:
+        # Create directories
+        env_dir = task_dir / "environment"
+        solution_dir = task_dir / "solution"
+        tests_dir = task_dir / "tests"
+        for d in (solution_dir, tests_dir, env_dir):
+            d.mkdir(parents=True, exist_ok=True)
 
-    # --- Per-task files ---
+        # --- Per-task files ---
 
-    # 1. instruction.md
-    instruction = build_instruction(question_content, starter_code)
-    (task_dir / "instruction.md").write_text(instruction, encoding="utf-8")
+        # 1. instruction.md
+        instruction = build_instruction(question_content, starter_code)
+        (task_dir / "instruction.md").write_text(instruction, encoding="utf-8")
 
-    # 2. task.toml
-    full_config = build_config_json(sample)
-    num_tests = len(decode_test_cases(full_config["public_test_cases"])) + len(
-        decode_test_cases(full_config["private_test_cases"])
-    )
-    toml_content = build_task_toml(
-        question_id,
-        difficulty,
-        full_config["contest_date"],
-        sample["metadata"][DATASET_VERSION_KEY],
-        num_tests,
-    )
-    (task_dir / "task.toml").write_text(toml_content, encoding="utf-8")
+        # 2. task.toml
+        full_config = build_config_json(sample)
+        num_tests = len(decode_test_cases(full_config["public_test_cases"])) + len(
+            decode_test_cases(full_config["private_test_cases"])
+        )
+        toml_content = build_task_toml(
+            question_id,
+            difficulty,
+            full_config["contest_date"],
+            sample["metadata"][DATASET_VERSION_KEY],
+            num_tests,
+        )
+        (task_dir / "task.toml").write_text(toml_content, encoding="utf-8")
 
-    # 3. tests/config.json  (full: public + private test cases)
-    (tests_dir / "config.json").write_text(
-        json.dumps(full_config, ensure_ascii=True, indent=2),
-        encoding="utf-8",
-    )
+        # 3. tests/config.json  (full: public + private test cases)
+        (tests_dir / "config.json").write_text(
+            json.dumps(full_config, ensure_ascii=True, indent=2),
+            encoding="utf-8",
+        )
 
-    # --- Shared files (identical across tasks) ---
+        # --- Shared files (identical across tasks) ---
 
-    for rel_path, content in shared_files.items():
-        target_path = task_dir / rel_path
-        # ensure sub-directory exists
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        target_path.write_text(content, encoding="utf-8")
-        if rel_path.endswith(".sh"):
-            Path(target_path).chmod(0o755)
+        for rel_path, content in shared_files.items():
+            target_path = task_dir / rel_path
+            # ensure sub-directory exists
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            target_path.write_text(content, encoding="utf-8")
+            if rel_path.endswith(".sh"):
+                Path(target_path).chmod(0o755)
+    except BaseException:
+        # cleanup task_dir and propagate exception
+        shutil.rmtree(task_dir, ignore_errors=True)
+        raise
 
     return task_dir
 
 
-# Written once a build finishes; a cached dataset is reused only if its stamp matches. The stamp holds a layout number
-# and the dataset revision: bump the layout number whenever the task directories change (e.g. new task.toml metadata),
-# while changing LCB_DATASET_REVISION changes the stamp by itself. Either way, older caches are rebuilt rather than
-# half-used.
+# Written once a build finishes; a cached dataset is reused only if its stamp matches. The stamp holds a layout number,
+# the dataset revision and the Harbor task the shared files come from: bump the layout number whenever the task
+# directories change (e.g. new task.toml metadata), while changing LCB_DATASET_REVISION or HARBOR_SHARED_TASK_REF
+# changes the stamp by itself. Either way, older caches are rebuilt rather than half-used.
 BUILD_MARKER = ".build_stamp"
-BUILD_STAMP = "layout=2;rev=" + LCB_DATASET_REVISION
+BUILD_STAMP = f"layout=3;rev={LCB_DATASET_REVISION};harbor={HARBOR_SHARED_TASK_REF}"
 
 
 def _clear_task_dirs(output_dir: Path) -> None:
@@ -367,23 +386,48 @@ def _clear_task_dirs(output_dir: Path) -> None:
         print(f"  removed {len(stale)} task directories of an earlier build")
 
 
+# How long a job waits for another one's build of the same dataset (download included) before giving up
+BUILD_LOCK_TIMEOUT_SECONDS = 3600
+
+
+def _is_built(output_dir: Path) -> bool:
+    marker = output_dir / BUILD_MARKER
+    return marker.exists() and marker.read_text(encoding="utf-8") == BUILD_STAMP
+
+
 def build_dataset(output_dir: Path | str) -> None:
     """Build Harbor-compatible task directories from the LiveCodeBench code_generation_lite dataset.
 
     Task directories are necessary to evaluate LiveCodeBench with inspect-harbor.
 
     The whole dataset is built: the task filters samples by release and date when it loads them. A build whose stamp
-    matches ``BUILD_STAMP`` is reused; otherwise the task directories of the earlier build are removed first.
+    matches ``BUILD_STAMP`` is reused; otherwise the task directories of the earlier build are removed first. Jobs
+    sharing ``output_dir`` build it once: the others wait on a file lock, then reuse it.
 
     Args:
         output_dir: Root directory where the task directories are created.
+
+    Raises:
+        RuntimeError: If any problem could not be built; the build is then not marked done, so it is redone.
+        filelock.Timeout: If another job's build holds the lock for over ``BUILD_LOCK_TIMEOUT_SECONDS``.
     """
     output_dir = Path(output_dir)
-    marker = output_dir / BUILD_MARKER
-    if marker.exists() and marker.read_text(encoding="utf-8") == BUILD_STAMP:
+    if _is_built(output_dir):
         print(f"  [cached] {output_dir.name}")
         return
 
+    # Without the lock, a second job's _clear_task_dirs would delete the first's tasks while it writes them
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(output_dir) + ".lock", timeout=BUILD_LOCK_TIMEOUT_SECONDS):
+        # Re-check under the lock: whoever held it may have just built this
+        if _is_built(output_dir):
+            print(f"  [cached] {output_dir.name}")
+            return
+        _build(output_dir)
+
+
+def _build(output_dir: Path) -> None:
+    """Build the dataset into ``output_dir``, under ``build_dataset``'s lock; stamp it only if every problem built."""
     print(f"Building LiveCodeBench dataset into {output_dir}...")
 
     shared_files = _load_shared_files()
@@ -395,15 +439,23 @@ def build_dataset(output_dir: Path | str) -> None:
     _clear_task_dirs(output_dir)
 
     created = 0
+    skipped: list[str] = []
     for sample in dataset_samples:
         try:
             create_task_dir(sample, output_dir, shared_files)
             created += 1
-        except Exception as e:  # noqa: BLE001
-            qid = sample.get("question_id", "?")
+        except Exception as e:  # noqa: BLE001 -- report every failing problem, not only the first
+            qid = str(sample.get("question_id", "?"))
+            skipped.append(qid)
             print(f"  WARNING: skipped {qid}: {e}")
 
-    marker.write_text(BUILD_STAMP, encoding="utf-8")
+    if skipped:
+        # Unstamped, so the next run rebuilds rather than evaluating a dataset silently missing these problems
+        shown = ", ".join(skipped[:10]) + (", ..." if len(skipped) > 10 else "")
+        msg = f"{len(skipped)} LiveCodeBench problem(s) could not be built ({shown}): see the warnings above"
+        raise RuntimeError(msg)
+
+    (output_dir / BUILD_MARKER).write_text(BUILD_STAMP, encoding="utf-8")
     print(f"\nDone. Created {created} task directories under {output_dir}/")
     print("\nEach task has the full Harbor structure:")
     print("  instruction.md, task.toml          — per-task")

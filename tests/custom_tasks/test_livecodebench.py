@@ -6,8 +6,10 @@ import base64
 import importlib
 import json
 import pickle
+import time
 import tomllib
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -153,6 +155,159 @@ def test_task_toml_metadata_drives_filtering_and_verifier_timeout(tmp_path):
     sample = Sample(input="", metadata={"harbor_config": {"metadata": metadata}})
     lcb.custom_timeout(sample, test_case_timeout=6)
     assert sample.metadata["verifier_timeout_sec"] == 6 * 4 + 5
+
+
+@pytest.mark.parametrize(
+    ("release", "versions"),
+    [
+        ("release_latest", ["v1", "v2", "v3", "v4", "v5", "v6"]),
+        ("release_v6", ["v1", "v2", "v3", "v4", "v5", "v6"]),
+        ("release_v2", ["v1", "v2"]),
+        ("v5_v6", ["v5", "v6"]),
+        ("v3", ["v3"]),
+    ],
+)
+def test_release_to_versions(release, versions):
+    assert lcb.release_to_versions(release) == versions
+
+
+@pytest.mark.parametrize(
+    "release",
+    ["release_v7", "release_v0", "v0", "v5_v9", "foo_release_v3", "release_v3_bar", "v5,v6", "release_v5 ", ""],
+)
+def test_invalid_release_raises_rather_than_falling_back(tmp_path, release):
+    """A typo must not silently run another set of problems."""
+    with pytest.raises(ValueError, match="release"):
+        lcb.release_to_versions(release)
+    with pytest.raises(ValueError, match="release"):
+        lcb.filter_samples(str(tmp_path), release, None, None)
+
+
+@pytest.mark.parametrize(
+    ("release", "start_date", "end_date"),
+    [
+        ("release_v1", "2024-01-01", None),  # abc1 is v1, but from 2023
+        ("v6", None, "2024-01-01"),  # abc2 is v6, but from 2025
+        ("release_latest", "2025-01-01", "2024-01-01"),  # start after end
+        ("v3", None, None),  # no v3 problem built
+    ],
+)
+def test_no_match_raises_rather_than_evaluating_everything(tmp_path, release, start_date, end_date):
+    """inspect_harbor reads an empty dataset_task_names as no filter: it must never be passed one."""
+    build.create_task_dir(_lcb_sample("abc1", "2023-05-01T00:00:00", "v1", n_private=1), tmp_path, {})
+    build.create_task_dir(_lcb_sample("abc2", "2025-02-01T00:00:00", "v6", n_private=1), tmp_path, {})
+    with pytest.raises(ValueError, match="no LiveCodeBench problem matches"):
+        lcb.filter_samples(str(tmp_path), release, start_date, end_date)
+
+
+def _bad_data_sample(question_id: str) -> dict:
+    """A sample whose private tests decode neither as JSON nor as base64+zlib+pickle: fails after instruction.md."""
+    return {**_lcb_sample(question_id, "2024-01-01T00:00:00", "v1", n_private=1), "private_test_cases": "not-a-blob!"}
+
+
+def test_failed_task_dir_is_removed_bad_data(tmp_path):
+    """A sample failing halfway (instruction.md already written) leaves no task directory behind."""
+    with pytest.raises(Exception):  # noqa: B017, PT011 -- whichever decode error the bad blob raises
+        build.create_task_dir(_bad_data_sample("bad1"), tmp_path, {})
+    assert not (tmp_path / "bad1").exists()
+
+
+def test_failed_task_dir_is_removed_failed_write(tmp_path):
+    """A write failing after task.toml and config.json leaves no task directory either."""
+    # "tests" already exists as a directory when the shared files are written: writing it as a file fails
+    with pytest.raises(IsADirectoryError):
+        build.create_task_dir(_lcb_sample("bad2", "2024-01-01T00:00:00", "v1", n_private=1), tmp_path, {"tests": "x"})
+    assert not (tmp_path / "bad2").exists()
+
+
+def test_build_with_a_bad_sample_fails_unstamped_and_leaves_it_unlisted(tmp_path, monkeypatch):
+    """A build missing a problem is not marked done, so the next run redoes it rather than evaluate fewer problems.
+
+    The failing problem's half-written directory is removed, so it is never listed by filter_samples either.
+    """
+    monkeypatch.setattr(build, "_load_shared_files", dict)
+    good = _lcb_sample("good1", "2024-01-01T00:00:00", "v1", n_private=1)
+    monkeypatch.setattr(build, "load_lcb_dataset", lambda: [_bad_data_sample("bad1"), good])
+
+    with pytest.raises(RuntimeError, match=r"1 LiveCodeBench problem\(s\) could not be built \(bad1\)"):
+        build.build_dataset(tmp_path)
+
+    assert not (tmp_path / build.BUILD_MARKER).exists()
+    assert sorted(p.name for p in tmp_path.iterdir() if p.is_dir()) == ["good1"]
+    assert lcb.filter_samples(str(tmp_path), "release_v1", None, None) == ["good1"]
+
+
+def test_concurrent_builds_of_one_dataset_happen_once(tmp_path, monkeypatch):
+    """Jobs sharing the cache: one builds under the lock, the others wait, re-check the stamp and reuse its build."""
+    built = []
+
+    def slow_load() -> list[dict]:
+        built.append(1)
+        time.sleep(0.2)  # long enough for the other threads to reach the lock
+        return [_lcb_sample("a", "2024-01-01T00:00:00", "v1", n_private=1)]
+
+    monkeypatch.setattr(build, "_load_shared_files", dict)
+    monkeypatch.setattr(build, "load_lcb_dataset", slow_load)
+    output_dir = tmp_path / "lcb"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for future in [pool.submit(build.build_dataset, output_dir) for _ in range(4)]:
+            future.result()
+
+    assert built == [1], f"expected one build, got {len(built)}"
+    assert (output_dir / build.BUILD_MARKER).read_text() == build.BUILD_STAMP
+    assert (output_dir / "a" / "task.toml").is_file()
+
+
+def test_shared_files_are_fetched_from_the_pinned_hub_version(monkeypatch):
+    """Not `latest`, which moves with every new revision; and with a timeout, so a stalled hub cannot hang a build."""
+    requests = pytest.importorskip("requests")
+    final_test = build._TEST_LOOP_TAIL  # enough for stop_at_first_failure to patch
+    calls = []
+
+    class _Response:
+        def __init__(self, url: str) -> None:
+            self.text = final_test if url.endswith("final_test.py") else "x"
+
+        def raise_for_status(self) -> None:
+            pass
+
+    def fake_get(url, **kwargs):
+        calls.append((url, kwargs))
+        return _Response(url)
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    shared = build._load_shared_files()
+
+    assert build.HARBOR_SHARED_TASK_REF.startswith("sha256:")
+    assert len(calls) == len(shared) == 4
+    for url, kwargs in calls:
+        assert f"/abc377_g/{build.HARBOR_SHARED_TASK_REF}/files/" in url
+        assert "/latest/" not in url
+        assert kwargs.get("timeout")
+
+
+def test_build_stamp_changes_with_every_pinned_source():
+    """Changing the dataset revision or the Harbor version must rebuild existing caches."""
+    assert f"rev={build.LCB_DATASET_REVISION}" in build.BUILD_STAMP
+    assert f"harbor={build.HARBOR_SHARED_TASK_REF}" in build.BUILD_STAMP
+
+
+def test_config_json_metadata_is_a_json_string_with_func_name(tmp_path):
+    """final_test.py reads func_name with json.loads(config["metadata"]): a dict there fails silently."""
+    sample = _lcb_sample("lc1", "2024-01-01T00:00:00", "v1", n_private=1)
+    sample["metadata"] = {"func_name": "countPaths", build.DATASET_VERSION_KEY: "v1"}
+    build.create_task_dir(sample, tmp_path, {})
+
+    config = json.loads((tmp_path / "lc1" / "tests" / "config.json").read_text())
+    assert isinstance(config["metadata"], str)
+    assert json.loads(config["metadata"]) == {"func_name": "countPaths", build.DATASET_VERSION_KEY: "v1"}
+
+
+def test_filter_samples_skips_directories_without_task_toml(tmp_path):
+    build.create_task_dir(_lcb_sample("abc1", "2023-05-01T00:00:00", "v1", n_private=1), tmp_path, {})
+    (tmp_path / "stray" / "tests").mkdir(parents=True)  # e.g. a task left half-written
+    assert lcb.filter_samples(str(tmp_path), "release_v1", None, None) == ["abc1"]
 
 
 def test_build_dataset_reuses_only_a_cache_with_the_current_stamp(tmp_path, monkeypatch):

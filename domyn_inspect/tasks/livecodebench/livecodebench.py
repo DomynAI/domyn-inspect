@@ -23,7 +23,7 @@ from domyn_inspect.sandboxes.singularity import images
 from domyn_inspect.sandboxes.singularity.config import SingularitySandboxConfig
 from domyn_inspect.sandboxes.singularity.environment import SandboxCmdTimeoutError
 
-from .build_dataset import DATASET_VERSION_KEY
+from .build_dataset import DATASET_VERSION_KEY, LCB_VERSIONS
 from .build_dataset import build_dataset as build_lcb_dataset
 
 logger = logging.getLogger(__name__)
@@ -47,53 +47,64 @@ def _extract_code(text: str) -> str:
     return "\n".join(lines[fences[-2] + 1 : fences[-1]])
 
 
-def filter_samples(dataset_path: str, release: str, start_date: str | None, end_date: str | None) -> list[str] | None:  # noqa: C901
-    """' Filter samples in the livecodebench dataset found at `dataset_path`, based on the provided input arguments.
+def release_to_versions(release: str) -> list[str]:
+    """The dataset versions in ``release``, named as LiveCodeBench's ``version_tag``.
 
-    The method returns the list of sample to be retained in the dataset for evaluation.
-    Filtering criterias:
-    - `release`: filter samples based on the required release. Each sample belongs to a version of the dataset,
-        with such version being added to the sample metadata in the setup phase for the dataset.
-        The release specifies which versions to include, and only the samples related to these versions
-        are retained in the dataset to be evaliuated. The release argument must be filled with
-        the same identifiers supported as `version_tag` in the original Livecodebench dataset at https://huggingface.co/datasets/livecodebench/code_generation_lite
-    - `start_date`: If provided, only samples with a date subsequent to `start_date` are retained in the dataset to
-        be evaluated
-    - `end_date`: If provided, only samples with a date within `end_date` are retained in the dataset to
-        be evaluated.
+    ``release_latest`` is every version, ``release_vN`` the cumulative v1..vN, and ``v5_v6`` just the versions listed
+    (see https://huggingface.co/datasets/livecodebench/code_generation_lite).
 
+    Raises:
+        ValueError: If ``release`` is none of these, or names a version the dataset does not have.
     """
-    if (release == "release_latest" or release == "release_v6") and start_date is None and end_date is None:
+    if release == "release_latest":
+        return list(LCB_VERSIONS)
+    if match := re.fullmatch(r"release_v(\d+)", release):
+        versions = [f"v{v}" for v in range(1, int(match.group(1)) + 1)]
+    elif re.fullmatch(r"v\d+(?:_v\d+)*", release):
+        versions = release.split("_")
+    else:
+        msg = f"invalid release {release!r}: expected release_latest, release_vN, or versions like v5_v6"
+        raise ValueError(msg)
+    # release_v0 gives no version at all
+    if (unknown := [v for v in versions if v not in LCB_VERSIONS]) or not versions:
+        msg = f"release {release!r} names versions the dataset does not have: {unknown} (known: {list(LCB_VERSIONS)})"
+        raise ValueError(msg)
+    return versions
+
+
+def filter_samples(dataset_path: str, release: str, start_date: str | None, end_date: str | None) -> list[str] | None:
+    """Filter samples in the livecodebench dataset found at `dataset_path`, based on the provided input arguments.
+
+    Returns the names of the task directories in ``dataset_path`` to evaluate, or None to evaluate them all.
+
+    Filters by each task's ``task.toml`` metadata, written when the dataset is built.
+
+    Args:
+        dataset_path: The built dataset, one task directory per problem.
+        release: The versions to evaluate; see :func:`release_to_versions`.
+        start_date: If set, only problems from this date on (``YYYY-MM-DD``).
+        end_date: If set, only problems up to this date (``YYYY-MM-DD``).
+
+    Raises:
+        ValueError: If ``release`` or a date is invalid, or no problem matches: an empty list would make inspect_harbor
+            evaluate every task, not none.
+    """
+    allowed_versions = release_to_versions(release)
+    if set(allowed_versions) == set(LCB_VERSIONS) and start_date is None and end_date is None:
         # all samples must be retained
         return None
 
     starting_date = datetime.strptime(start_date, "%Y-%m-%d") if start_date is not None else None
     ending_date = datetime.strptime(end_date, "%Y-%m-%d") if end_date is not None else None
 
-    # map each release argument to the list of versions allowed with this release
-    def release_to_versions(release: str) -> list[str]:
-        match = re.search(r"release_v(\d)", release)
-        if match:
-            # it's a cumulative release, so we consider all versions up to that release
-            version = int(match.group(1))
-            return [f"v{v}" for v in range(1, version + 1)]
-        if release == "release_latest":
-            return release_to_versions("release_v6")
-        # else it must be a list of versions: validate the pattern and then extract the versions
-        if re.fullmatch(r"^v[0-9](?:_v[0-9])*$", release):
-            return release.split("_")
-        # invalid release, using latest
-        logger.warning("Invalid release %s provide as input to livecodebench task, using release_latest", release)
-        return release_to_versions("release_latest")
-
-    allowed_versions = release_to_versions(release)
-
     included_samples = []
     # iterate over all samples in dataset_path and copy in `included_samples` the IDs of the samples
     # to be retained according to the filtering criteria
     for f in Path(dataset_path).iterdir():
-        if f.is_dir():
-            with Path(f / "task.toml").open("rb") as task_t:
+        task_toml = f / "task.toml"
+        # Not a task: a stray directory, or a task left half-written (create_task_dir removes those it fails on)
+        if f.is_dir() and task_toml.is_file():
+            with task_toml.open("rb") as task_t:
                 j = tomllib.load(task_t)["metadata"]
                 contest_date = datetime.fromisoformat(j["contest_date"])
                 include_sample = True
@@ -106,6 +117,9 @@ def filter_samples(dataset_path: str, release: str, start_date: str | None, end_
                 if include_sample:
                     included_samples.append(f.name)
 
+    if not included_samples:
+        msg = f"no LiveCodeBench problem matches release={release!r}, start_date={start_date!r}, end_date={end_date!r}"
+        raise ValueError(msg)
     return included_samples
 
 
@@ -121,14 +135,9 @@ def livecodebench_generate(
     """Single-shot generate() solver for LiveCodeBench tasks.
 
     Args:
-        system_prompt: System message prepended to the conversation.
-            Defaults to a competitive-programming prompt that asks the
-            model to return a fenced Python code block.
         solution_path: Where to write the extracted code in the sandbox.
             ``None`` (the default) auto-detects from the task instruction,
             falling back to ``/home/user/solution.py``.
-        temperature: Sampling temperature.  Defaults to 0 (greedy).
-        max_tokens: Maximum tokens for the model response.
     """
 
     async def solve(state: TaskState, generate: Generate) -> TaskState:
@@ -206,16 +215,19 @@ def timeout_harbor_scorer(inner: Scorer) -> Scorer:
 
 
 def custom_timeout(sample: Sample, test_case_timeout: int) -> None:
-    """Set a sample-specific timeout for the verifier, based on the number of test cases in the sample.
+    """Set the sample's verifier timeout: one total budget for all its tests, scaled by how many there are.
 
-    The number of test cases is the ``num_tests`` found in the task.toml metadata, counted when the dataset is built.
-    This setting should better match the original Livecodebench scorer, which has a fixed timeout for each test case,
-    rather than a fixed global timeout for all the test cases.
+    The budget is ``test_case_timeout * num_tests + 5`` seconds, capped at 300; ``num_tests`` is the task.toml metadata
+    counted when the dataset is built. It scales with the tests, as a per-test limit would, rather than giving every
+    problem the same budget. But it is a total, not a per-test limit: one test may use the time of others,
+    and each stdin test is still limited by upstream ``final_test.py``'s own 30 s (``SUBPROCESS_TIMEOUT``), while
+    functional tests have no limit of their own. A verifier that runs out of budget scores the sample 0 (see
+    :func:`timeout_harbor_scorer`).
     """
     max_timeout = 300  # seconds
     assert sample.metadata is not None
     num_tests = sample.metadata["harbor_config"]["metadata"]["num_tests"]
-    # set the timeout to be test_case_timeout * num_tests, with a maximum cap of MAX_TIMEOUT to avoid excessive timeouts
+    # A total for all the tests, capped so that a problem with many tests cannot hold its sandbox for long
     sample.metadata["verifier_timeout_sec"] = min(
         test_case_timeout * num_tests + 5,  # add some buffer time for overhead
         max_timeout,
@@ -240,7 +252,7 @@ DEF_FILE = Path(__file__).resolve().parent / "livecodebench.def"
 def livecodebench(
     *,
     sif_path: str | None = None,
-    test_case_timeout: int = 6,  # default equal to original livecodebench scorer
+    test_case_timeout: int = 6,
     release: str = "release_latest",
     start_date: str | None = None,
     end_date: str | None = None,
@@ -253,7 +265,10 @@ def livecodebench(
     Args:
         sif_path: Path of the Singularity container the scorer runs solutions in; built from ``livecodebench.def``
             if no up-to-date image is there.
-        test_case_timeout: Seconds allowed to run each test case of generated solution
+        test_case_timeout: Seconds per test case in a problem's total time budget, not a limit on each test case:
+            a problem's tests get ``test_case_timeout * num_tests + 5`` seconds in all, capped at 300 (see
+            :func:`custom_timeout`), while each stdin test is still limited by upstream ``final_test.py``'s own 30 s.
+            The default, 6, is the official LiveCodeBench per-test limit.
         release: The LiveCodeBench release (e.g. ``release_v5``) or versions (e.g. ``v5_v6``) to evaluate.
         start_date: Only evaluate problems from this date on (``YYYY-MM-DD``).
         end_date: Only evaluate problems up to this date (``YYYY-MM-DD``).

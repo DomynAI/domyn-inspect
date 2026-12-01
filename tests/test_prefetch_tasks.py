@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+
+import pytest
 from inspect_ai import Task, task
 from inspect_ai.dataset import Sample
 from inspect_ai.scorer import match
@@ -47,3 +50,27 @@ def test_nltk_assets_download_once_for_the_tasks_listed(tmp_path, monkeypatch):
     )
     prefetch_datasets.download_assets(_tasks_toml(tmp_path, "tests/a", "tests/a2", "tests/prefetch_dummy"))
     assert calls == [(scorer.NLTK_DATA_DIR, scorer.NLTK_PACKAGES)]
+
+
+@pytest.mark.parametrize("before", [None, "0", "1"])
+def test_offline_flags_are_restored_after_an_in_process_call(tmp_path, monkeypatch, before):
+    """Calling prefetch in a process that keeps running must not leave it (or its subprocesses) offline."""
+    seen = {}
+
+    def record_flags(_toml_path):
+        seen.update({flag: os.environ.get(flag) for flag in prefetch_datasets.OFFLINE_FLAGS})
+        return [("tests/no_such_task", "boom")]
+
+    for flag in prefetch_datasets.OFFLINE_FLAGS:
+        if before is None:
+            monkeypatch.delenv(flag, raising=False)
+        else:
+            monkeypatch.setenv(flag, before)
+    monkeypatch.setattr(prefetch_datasets, "build_tasks", record_flags)
+
+    prefetch_datasets.prefetch(_tasks_toml(tmp_path, "tests/no_such_task"), offline=True)
+
+    assert seen == dict.fromkeys(prefetch_datasets.OFFLINE_FLAGS, "1"), "the build itself must run offline"
+    assert {flag: os.environ.get(flag) for flag in prefetch_datasets.OFFLINE_FLAGS} == dict.fromkeys(
+        prefetch_datasets.OFFLINE_FLAGS, before
+    )

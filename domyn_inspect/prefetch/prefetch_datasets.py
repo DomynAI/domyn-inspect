@@ -73,15 +73,27 @@ def _report(failures: list[tuple[str, str]], where: str) -> None:
 
 
 def _run_prefetch(toml_path: str, *, offline: bool = False) -> int:
-    for flag in OFFLINE_FLAGS:
-        os.environ[flag] = str(int(offline))
+    """Build the tasks with the Hugging Face offline flags set to ``offline``, restoring the caller's flags after.
+
+    Restored so that calling ``prefetch(..., offline=True)`` in a process that keeps running (e.g. a test) does not
+    leave it, and its later subprocesses, offline.
+    """
+    saved = {flag: os.environ.get(flag) for flag in OFFLINE_FLAGS}
+    os.environ.update(dict.fromkeys(OFFLINE_FLAGS, str(int(offline))))
     if not offline:
         download_assets(toml_path)
     print(f"Building the tasks in {toml_path} {'offline' if offline else 'online'}:")
-    if failures := build_tasks(toml_path):
-        _report(failures, "offline: their datasets are missing from the cache" if offline else "online")
-        return 1
-    return 0
+    try:
+        if failures := build_tasks(toml_path):
+            _report(failures, "offline: their datasets are missing from the cache" if offline else "online")
+            return 1
+        return 0
+    finally:
+        for flag, value in saved.items():
+            if value is None:
+                os.environ.pop(flag, None)
+            else:
+                os.environ[flag] = value
 
 
 def prefetch(toml_path: str, *, offline: bool = False) -> int:
