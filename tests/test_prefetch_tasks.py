@@ -32,3 +32,18 @@ def test_unbuildable_task_is_reported_by_name(tmp_path):
 
 def test_offline_check_exits_nonzero_on_failure(tmp_path):
     assert prefetch_datasets.prefetch(_tasks_toml(tmp_path, "tests/no_such_task"), offline=True) == 1
+
+
+def test_nltk_assets_download_once_for_the_tasks_listed(tmp_path, monkeypatch):
+    from domyn_inspect.prefetch import nltk_data
+    from domyn_inspect.tasks.livebench_offline import scorer
+
+    calls = []
+    monkeypatch.setattr(nltk_data, "download", lambda data_dir, packages: calls.append((data_dir, packages)))
+    monkeypatch.setattr(
+        prefetch_datasets,
+        "NLTK_ASSETS",
+        {"tests/a": scorer.__name__, "tests/a2": scorer.__name__, "tests/b": "no.such.module"},
+    )
+    prefetch_datasets.download_assets(_tasks_toml(tmp_path, "tests/a", "tests/a2", "tests/prefetch_dummy"))
+    assert calls == [(scorer.NLTK_DATA_DIR, scorer.NLTK_PACKAGES)]

@@ -1,6 +1,7 @@
 """ifbench (custom/ifbench/)."""
 
 import asyncio
+import importlib
 
 import pytest
 from inspect_ai import eval as inspect_eval
@@ -10,6 +11,7 @@ from inspect_ai.scorer import Target
 from inspect_ai.solver._task_state import TaskState
 
 import domyn_inspect.tasks  # noqa: F401 -- registers every tasks/<task>/'s @task(s)
+from domyn_inspect.prefetch import nltk_data
 from domyn_inspect.tasks.ifbench.ifbench import ifbench, ifbench_pass_k, instruction_following
 
 
@@ -137,3 +139,21 @@ def test_pass_k_scores_prompt_level_pass_at_k(tmp_path):
     for key in ("prompt_level_strict", "prompt_level_loose"):
         assert metrics[(key, "pass_at_1")] == 0.5
         assert metrics[(key, "pass_at_2")] == 1.0
+
+
+def test_missing_nltk_data_raises_without_downloading(fake_nltk):
+    """nltk.download fails quietly offline, so the scorer only checks; the prefetch downloads."""
+    present, downloads = fake_nltk
+    present.update({"tokenizers/punkt", "tokenizers/punkt_tab"})
+    with pytest.raises(RuntimeError, match=r"IFBench.*stopwords, averaged_perceptron_tagger_eng"):
+        instruction_following()
+    assert downloads == []
+
+
+def test_download_fetches_only_the_missing_nltk_data(fake_nltk):
+    present, downloads = fake_nltk
+    present.update({"tokenizers/punkt", "tokenizers/punkt_tab", "corpora/stopwords"})
+    ifbench_module = importlib.import_module("domyn_inspect.tasks.ifbench.ifbench")
+    nltk_data.download(ifbench_module.NLTK_DATA_DIR, ifbench_module.NLTK_PACKAGES)
+    assert downloads == ["averaged_perceptron_tagger_eng"]
+    ifbench_module.check_nltk_resources()

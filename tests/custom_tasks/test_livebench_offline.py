@@ -249,3 +249,21 @@ def test_coding_routes_to_the_sandbox():
 def test_unknown_task_fails_loudly():
     with pytest.raises(KeyError):
         asyncio.run(_run_score(_answered("x"), "x", {"task": "nope", "category": "nope"}))
+
+
+def test_missing_nltk_data_raises_without_downloading(fake_nltk):
+    """Upstream downloads it while scoring, which fails quietly offline; the scorer only checks, prefetch downloads."""
+    _, downloads = fake_nltk
+    with pytest.raises(RuntimeError, match=r"LiveBench.*punkt, punkt_tab"):
+        decide_scorer()
+    assert downloads == []
+
+
+def test_prefetch_download_satisfies_the_scorer_check(fake_nltk):
+    from domyn_inspect.prefetch import nltk_data
+    from domyn_inspect.tasks.livebench_offline import scorer
+
+    _, downloads = fake_nltk
+    nltk_data.download(scorer.NLTK_DATA_DIR, scorer.NLTK_PACKAGES)
+    assert downloads == ["punkt", "punkt_tab"]
+    decide_scorer()

@@ -6,8 +6,9 @@
 Adapted from ``inspect_evals/livebench/scorer.py`` (https://github.com/UKGovernmentBEIS/inspect_evals, MIT, Copyright
 (c) 2024 UK AI Security Institute; see ``LICENSE-inspect_evals`` in this folder), whose dispatch follows LiveBench's
 ``gen_ground_truth_judgment.py``. Changed: coding answers run in the sandbox (``lcb_sandbox``), AMPS_Hard uses the
-local ``amps_hard`` copy, an errored sample without an answer scores 0, and the sample metadata is not copied into
-the score.
+local ``amps_hard`` copy, an errored sample without an answer scores 0, the sample metadata is not copied into
+the score, and the instruction-following NLTK data is checked for when the scorer is built instead of downloaded while
+scoring (``nltk.download`` fails silently offline); the prefetch downloads it.
 """
 
 import re
@@ -19,12 +20,20 @@ from inspect_ai.scorer import (
     scorer,
 )
 from inspect_ai.solver import TaskState
-from inspect_evals.livebench.utils import ensure_nltk_resource, grouped_mean
+from inspect_evals.constants import INSPECT_EVALS_CACHE_PATH
+from inspect_evals.livebench.utils import grouped_mean
+
+from domyn_inspect.prefetch import nltk_data
+
+# Where upstream's ensure_nltk_resource puts the instruction-following checkers' NLTK data, and what it fetches
+NLTK_DATA_DIR = INSPECT_EVALS_CACHE_PATH / "livebench" / "nltk_data"
+NLTK_PACKAGES = {"punkt": "tokenizers/punkt", "punkt_tab": "tokenizers/punkt_tab"}
 
 
 @scorer(metrics=[grouped_mean("category", "livebench")])
 def decide_scorer() -> Scorer:  # noqa: C901  kept as upstream
     """Grade each sample with the LiveBench function for its task."""
+    nltk_data.check(NLTK_DATA_DIR, NLTK_PACKAGES, "LiveBench")
     from inspect_evals.livebench.instruction_following import (
         instruction_following_process_results,
     )
@@ -133,7 +142,6 @@ def decide_scorer() -> Scorer:  # noqa: C901  kept as upstream
             value = await lcb_generation_sandboxed(question_obj, llm_answer)
 
         elif category == "instruction_following":
-            ensure_nltk_resource()  # Required before calling instruction following
             # Instruction following is handled differently see `instruction_following.py`
             question_obj = state.metadata["instruction_following"]
             question_obj["question_id"] = state.sample_id
