@@ -23,11 +23,14 @@ def _nltk_resources() -> None:
 
     The scorers never download it themselves, so on a fresh cache (e.g. CI) building them would raise.
     """
-    from domyn_inspect.tasks.ifbench.ifbench import download_nltk_resources as download_ifbench
-    from domyn_inspect.tasks.livebench_offline.scorer import download_nltk_resources as download_livebench
+    import importlib
 
-    download_ifbench()
-    download_livebench()
+    from domyn_inspect.prefetch import nltk_data
+    from domyn_inspect.prefetch.prefetch_datasets import NLTK_ASSETS
+
+    for name in set(NLTK_ASSETS.values()):
+        module = importlib.import_module(name)
+        nltk_data.download(module.NLTK_DATA_DIR, module.NLTK_PACKAGES)
 
 
 @pytest.fixture
@@ -36,7 +39,7 @@ def fake_nltk(monkeypatch):
 
     Returns ``(present, downloads)``: the set of resource paths to edit, and the list of downloaded packages.
     """
-    from domyn_inspect import nltk_data
+    from domyn_inspect.prefetch import nltk_data
 
     present: set[str] = set()
     downloads: list[str] = []

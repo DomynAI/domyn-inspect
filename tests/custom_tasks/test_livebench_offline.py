@@ -260,9 +260,10 @@ def test_missing_nltk_data_raises_without_downloading(fake_nltk):
 
 
 def test_prefetch_download_satisfies_the_scorer_check(fake_nltk):
-    from domyn_inspect.tasks.livebench_offline.scorer import download_nltk_resources
+    from domyn_inspect.prefetch import nltk_data
+    from domyn_inspect.tasks.livebench_offline import scorer
 
     _, downloads = fake_nltk
-    download_nltk_resources()
+    nltk_data.download(scorer.NLTK_DATA_DIR, scorer.NLTK_PACKAGES)
     assert downloads == ["punkt", "punkt_tab"]
     decide_scorer()

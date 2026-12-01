@@ -26,7 +26,7 @@ from inspect_evals.constants import INSPECT_EVALS_CACHE_PATH
 from inspect_evals.ifeval.ifeval import if_metric
 from inspect_evals.utils.huggingface import hf_dataset
 
-from domyn_inspect import nltk_data
+from domyn_inspect.prefetch import nltk_data
 
 DATASET_PATH = "allenai/IFBench_test"
 IFBENCH_DATASET_REVISION = "2e8a48de45ff3bf41242f927254ca81b59ca3ae2"
@@ -103,11 +103,6 @@ def record_to_sample(record: dict[str, Any]) -> Sample:
             "kwargs": [{k: v for k, v in kw.items() if v is not None} for kw in record["kwargs"]],
         },
     )
-
-
-def download_nltk_resources() -> None:
-    """Download the checkers' missing NLTK data into NLTK_DATA_DIR; called by the prefetch, on a node with internet."""
-    nltk_data.download(NLTK_DATA_DIR, NLTK_PACKAGES)
 
 
 def check_nltk_resources() -> None:

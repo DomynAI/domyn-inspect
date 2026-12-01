@@ -11,6 +11,7 @@ from inspect_ai.scorer import Target
 from inspect_ai.solver._task_state import TaskState
 
 import domyn_inspect.tasks  # noqa: F401 -- registers every tasks/<task>/'s @task(s)
+from domyn_inspect.prefetch import nltk_data
 from domyn_inspect.tasks.ifbench.ifbench import ifbench, ifbench_pass_k, instruction_following
 
 
@@ -153,6 +154,6 @@ def test_download_fetches_only_the_missing_nltk_data(fake_nltk):
     present, downloads = fake_nltk
     present.update({"tokenizers/punkt", "tokenizers/punkt_tab", "corpora/stopwords"})
     ifbench_module = importlib.import_module("domyn_inspect.tasks.ifbench.ifbench")
-    ifbench_module.download_nltk_resources()
+    nltk_data.download(ifbench_module.NLTK_DATA_DIR, ifbench_module.NLTK_PACKAGES)
     assert downloads == ["averaged_perceptron_tagger_eng"]
     ifbench_module.check_nltk_resources()

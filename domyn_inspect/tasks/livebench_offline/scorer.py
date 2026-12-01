@@ -23,16 +23,11 @@ from inspect_ai.solver import TaskState
 from inspect_evals.constants import INSPECT_EVALS_CACHE_PATH
 from inspect_evals.livebench.utils import grouped_mean
 
-from domyn_inspect import nltk_data
+from domyn_inspect.prefetch import nltk_data
 
 # Where upstream's ensure_nltk_resource puts the instruction-following checkers' NLTK data, and what it fetches
 NLTK_DATA_DIR = INSPECT_EVALS_CACHE_PATH / "livebench" / "nltk_data"
 NLTK_PACKAGES = {"punkt": "tokenizers/punkt", "punkt_tab": "tokenizers/punkt_tab"}
-
-
-def download_nltk_resources() -> None:
-    """Download the instruction-following NLTK data; called by the prefetch, on a node with internet."""
-    nltk_data.download(NLTK_DATA_DIR, NLTK_PACKAGES)
 
 
 @scorer(metrics=[grouped_mean("category", "livebench")])
