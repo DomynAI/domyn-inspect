@@ -15,6 +15,9 @@ from pathlib import Path
 
 import nltk
 
+# NLTK's own search path (NLTK_DATA, ~/nltk_data, system dirs), before any task appends its data dir
+_DEFAULT_PATHS = list(nltk.data.path)
+
 
 def _add_to_path(data_dir: Path) -> str:
     path = str(data_dir.resolve())
@@ -23,12 +26,17 @@ def _add_to_path(data_dir: Path) -> str:
     return path
 
 
-def missing(packages: Mapping[str, str]) -> list[str]:
-    """The packages (name -> resource path, e.g. ``"punkt": "tokenizers/punkt"``) NLTK can't find."""
+def missing(data_dir: Path, packages: Mapping[str, str]) -> list[str]:
+    """The ``packages`` (name -> resource path) in neither ``data_dir`` nor NLTK's default locations.
+
+    Other tasks' data dirs, which they put on ``nltk.data.path`` in this process (e.g. the prefetch of a TOML with
+    both IFBench and LiveBench), are not searched: they would not be there in a run of this task alone.
+    """
+    paths = [str(data_dir.resolve()), *_DEFAULT_PATHS]
     absent = []
     for pkg, resource in packages.items():
         try:
-            nltk.data.find(resource)
+            nltk.data.find(resource, paths=paths)
         except LookupError:
             absent.append(pkg)
     return absent
@@ -37,14 +45,14 @@ def missing(packages: Mapping[str, str]) -> list[str]:
 def download(data_dir: Path, packages: Mapping[str, str]) -> None:
     """Download the missing ``packages`` into ``data_dir``; needs internet access."""
     path = _add_to_path(data_dir)
-    for pkg in missing(packages):
+    for pkg in missing(data_dir, packages):
         nltk.download(pkg, download_dir=path, quiet=True)
 
 
 def check(data_dir: Path, packages: Mapping[str, str], owner: str) -> None:
     """Put ``data_dir`` on NLTK's path and raise if any of ``packages`` is still missing; never downloads."""
     path = _add_to_path(data_dir)
-    if absent := missing(packages):
+    if absent := missing(data_dir, packages):
         msg = (
             f"{owner}'s NLTK data is missing ({', '.join(absent)}). On a node with internet access, run "
             f"`python -m domyn_inspect.prefetch.prefetch_datasets --tasks <tasks.toml>` or "
