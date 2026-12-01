@@ -32,3 +32,14 @@ def test_unbuildable_task_is_reported_by_name(tmp_path):
 
 def test_offline_check_exits_nonzero_on_failure(tmp_path):
     assert prefetch_datasets.prefetch(_tasks_toml(tmp_path, "tests/no_such_task"), offline=True) == 1
+
+
+def test_asset_downloaders_run_once_for_the_tasks_listed(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        prefetch_datasets,
+        "ASSET_DOWNLOADERS",
+        {"tests/a": lambda: calls.append("a"), "tests/b": lambda: calls.append("b")},
+    )
+    prefetch_datasets.download_assets(_tasks_toml(tmp_path, "tests/a", "tests/a", "tests/prefetch_dummy"))
+    assert calls == ["a"]

@@ -6,9 +6,10 @@
 https://github.com/allenai/IFBench — 300 prompts, each with one or more of 58 verifiable constraints, graded by
 rule-based checkers. The checkers are upstream's ``ifbench`` package, installed from git at commit 1c40f0c (see
 ``pyproject.toml``); ``ifbench_lib/evaluation_lib.py`` is upstream's strict/loose scoring (see
-``ifbench_lib/README.md``). Importing ``ifbench`` downloads any missing NLTK data, which fails silently on an offline
-node, so ``NLTK_DATA_DIR`` is put on ``nltk.data.path`` first and building the scorer raises if any is still missing;
-``python -m domyn_inspect.prefetch.prefetch_datasets --tasks`` fills it beforehand.
+``ifbench_lib/README.md``). The checkers need NLTK data, which
+``python -m domyn_inspect.prefetch.prefetch_datasets --tasks`` downloads into ``NLTK_DATA_DIR`` beforehand. Building
+the scorer only puts that directory on ``nltk.data.path`` and raises if anything is missing; it never downloads, since
+``nltk.download`` fails silently on an offline node.
 
 Reports upstream's four numbers (prompt/instruction level, strict/loose), through IFEval's ``if_metric`` since the
 per-sample score has IFEval's shape. The dataset is HF ``allenai/IFBench_test``. An errored or empty response counts
@@ -17,7 +18,6 @@ as every instruction failed.
 
 from typing import Any
 
-import nltk
 from inspect_ai import Epochs, Task, task
 from inspect_ai.dataset import Sample
 from inspect_ai.scorer import Score, Scorer, Target, mean, scorer, stderr
@@ -25,6 +25,8 @@ from inspect_ai.solver import TaskState, generate
 from inspect_evals.constants import INSPECT_EVALS_CACHE_PATH
 from inspect_evals.ifeval.ifeval import if_metric
 from inspect_evals.utils.huggingface import hf_dataset
+
+from domyn_inspect import nltk_data
 
 DATASET_PATH = "allenai/IFBench_test"
 IFBENCH_DATASET_REVISION = "2e8a48de45ff3bf41242f927254ca81b59ca3ae2"
@@ -103,40 +105,20 @@ def record_to_sample(record: dict[str, Any]) -> Sample:
     )
 
 
-def _missing_nltk_packages() -> list[str]:
-    missing = []
-    for pkg, resource in NLTK_PACKAGES.items():
-        try:
-            nltk.data.find(resource)
-        except LookupError:
-            missing.append(pkg)
-    return missing
+def download_nltk_resources() -> None:
+    """Download the checkers' missing NLTK data into NLTK_DATA_DIR; called by the prefetch, on a node with internet."""
+    nltk_data.download(NLTK_DATA_DIR, NLTK_PACKAGES)
 
 
-def ensure_nltk_resources() -> None:
-    """Make the checkers' NLTK data findable, downloading what is missing into NLTK_DATA_DIR (online only).
-
-    Raises if any is still missing: ``nltk.download`` fails quietly offline, and the checkers would then error on
-    the samples that need it, scoring the task over fewer samples.
-    """
-    nltk_dir = str(NLTK_DATA_DIR.resolve())
-    if nltk_dir not in nltk.data.path:
-        nltk.data.path.append(nltk_dir)
-    for pkg in _missing_nltk_packages():
-        nltk.download(pkg, download_dir=nltk_dir, quiet=True)
-    if missing := _missing_nltk_packages():
-        msg = (
-            f"IFBench's NLTK data is missing ({', '.join(missing)}) and could not be downloaded. On a node with "
-            f"internet access, run `python -m domyn_inspect.prefetch.prefetch_datasets --tasks <tasks.toml>` or "
-            f"`python -m nltk.downloader -d {nltk_dir} {' '.join(missing)}`."
-        )
-        raise RuntimeError(msg)
+def check_nltk_resources() -> None:
+    """Make the checkers' NLTK data findable; raise if any is missing, without downloading."""
+    nltk_data.check(NLTK_DATA_DIR, NLTK_PACKAGES, "IFBench")
 
 
 @scorer(metrics=[if_metric()])
 def instruction_following() -> Scorer:
     """Grade the response with upstream's checkers, strict and loose, at prompt and instruction level."""
-    ensure_nltk_resources()
+    check_nltk_resources()
 
     from .ifbench_lib.evaluation_lib import (
         InputExample,

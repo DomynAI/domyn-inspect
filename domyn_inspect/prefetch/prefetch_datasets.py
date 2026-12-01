@@ -4,8 +4,10 @@
 """Download the datasets the tasks in a tasks TOML need, so they can run without internet access.
 
 Each task is built once online, which caches its dataset, then again in a subprocess with the Hugging Face offline
-flags set, as on a node without internet access. Exits 1 if any task fails to build in either pass. Assets a task
-fetches while it runs, rather than when it is built, are not downloaded.
+flags set, as on a node without internet access. Before the online build, the tasks in ``ASSET_DOWNLOADERS`` also
+download the other assets they need (e.g. IFBench's NLTK data); their builds check those assets are present, so the
+offline pass fails if any is missing. Exits 1 if any task fails to build in either pass. Other assets a task fetches
+while it runs, rather than when it is built, are not downloaded.
 
 Usage:
     python -m domyn_inspect.prefetch.prefetch_datasets --tasks tasks.toml
@@ -17,10 +19,38 @@ import argparse
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 
 from domyn_inspect.config import load_tasks_config
 
 OFFLINE_FLAGS = ("HF_HUB_OFFLINE", "HF_DATASETS_OFFLINE")
+
+
+def _download_ifbench_assets() -> None:
+    from domyn_inspect.tasks.ifbench.ifbench import download_nltk_resources
+
+    download_nltk_resources()
+
+
+def _download_livebench_assets() -> None:
+    from domyn_inspect.tasks.livebench_offline.scorer import download_nltk_resources
+
+    download_nltk_resources()
+
+
+# Tasks whose builds check for assets besides their dataset, and how to download those assets
+ASSET_DOWNLOADERS: dict[str, Callable[[], None]] = {
+    "inspect_evals/ifbench": _download_ifbench_assets,
+    "inspect_evals/ifbench_pass_k": _download_ifbench_assets,
+    "inspect_evals/livebench_offline": _download_livebench_assets,
+}
+
+
+def download_assets(toml_path: str) -> None:
+    """Download the non-dataset assets of the tasks in ``toml_path``, once per downloader."""
+    tasks = {entry.task for entry in load_tasks_config(toml_path).tasks}
+    for download in {ASSET_DOWNLOADERS[t] for t in tasks if t in ASSET_DOWNLOADERS}:
+        download()
 
 
 def build_tasks(toml_path: str) -> list[tuple[str, str]]:
@@ -61,6 +91,7 @@ def prefetch(toml_path: str, *, offline: bool = False) -> int:
 
     for flag in OFFLINE_FLAGS:
         os.environ[flag] = "0"
+    download_assets(toml_path)
     print(f"Building the tasks in {toml_path} online:")
     if failures := build_tasks(toml_path):
         _report(failures, "online")
