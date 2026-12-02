@@ -5,7 +5,10 @@ from __future__ import annotations
 import base64
 import importlib
 import json
+import os
 import pickle
+import subprocess
+import sys
 import time
 import tomllib
 import zlib
@@ -121,6 +124,139 @@ def test_stop_at_first_failure_is_idempotent_and_rejects_unknown_scripts():
         build.stop_at_first_failure("print('a different final_test.py')\n")
 
 
+# A stand-in for upstream final_test.py, built around the exact lines the patches replace: its functional tests call
+# Solution().addTwo on solution.py next to it, as upstream's do, and its stdin tests are stubbed as passing.
+_MINI_FINAL_TEST = (
+    "import importlib.util\n"
+    "import os\n"
+    "import sys\n"
+    "\n"
+    f"{build._TIMEOUT_LINE}"
+    "\n"
+    "def run_functional_test_case(input_data, expected_output, test_name, solution_path, test_case=None):\n"
+    "    try:\n"
+    "        spec = importlib.util.spec_from_file_location('solution', solution_path)\n"
+    "        solution = importlib.util.module_from_spec(spec)\n"
+    "        spec.loader.exec_module(solution)\n"
+    "        return solution.Solution().addTwo(*input_data) == expected_output\n"
+    "    except Exception as e:\n"  # as upstream: any error fails the test, without stopping the run
+    "        print(f'FAILED {test_name}: {e}', flush=True)\n"
+    "        return False\n"
+    "\n"
+    "def run_stdin_test_case(input_data, expected_output, test_name, solution_path):\n"
+    "    return True\n"
+    "\n"
+    "def main():\n"
+    "    print(f'SUBPROCESS_TIMEOUT={SUBPROCESS_TIMEOUT}', flush=True)\n"
+    "    solution_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'solution.py')\n"
+    "    all_tests = [{'test_name': f't{i}', 'input': [i, 1], 'output': i + 1} for i in range(2)]\n"
+    "    passed = 0\n"
+    "    for test_case in all_tests:\n"
+    "        test_name, input_data = test_case['test_name'], test_case['input']\n"
+    "        expected_output = test_case['output']\n"
+    "        if True:\n"
+    f"{build._FUNCTIONAL_CALL}"
+    "            test_case['_passed'] = test_passed\n"
+    "            if test_passed:\n"
+    "                passed += 1\n"
+    "        else:\n"
+    f"{build._TEST_LOOP_TAIL}"
+    "    sys.exit(0 if passed == len(all_tests) else 1)\n"
+    "\n"
+    "main()\n"
+)
+
+
+def _run_final_test(tmp_path: Path, solution: str, timeout: float | None) -> tuple[int, str, float]:
+    """Run the patched stand-in on ``solution`` in a subprocess: (exit code, output, seconds taken)."""
+    script = build.limit_each_test_case(build.stop_at_first_failure(_MINI_FINAL_TEST))
+    (tmp_path / "final_test.py").write_text(script)
+    (tmp_path / "solution.py").write_text(solution)
+    env = {k: v for k, v in os.environ.items() if k != build.TEST_CASE_TIMEOUT_ENV}
+    if timeout is not None:
+        env[build.TEST_CASE_TIMEOUT_ENV] = str(timeout)
+    started = time.monotonic()
+    result = subprocess.run(
+        [sys.executable, str(tmp_path / "final_test.py")],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+    return result.returncode, result.stdout + result.stderr, time.monotonic() - started
+
+
+_ADD_TWO = "class Solution:\n    def addTwo(self, a, b):\n{body}\n"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("        while True:\n            pass", id="infinite-loop"),
+        pytest.param(
+            "        try:\n            while True:\n                pass\n"
+            "        except Exception:\n            return a + b",
+            id="swallows-exceptions",
+        ),
+    ],
+)
+def test_functional_test_over_the_limit_fails_in_time(tmp_path, body):
+    """As official LiveCodeBench: a functional test is cut at its limit, even by a solution catching Exception."""
+    returncode, output, seconds = _run_final_test(tmp_path, _ADD_TWO.format(body=body), timeout=0.5)
+    assert returncode == 1, output
+    assert "FAILED t0: Timed out after 0.5 seconds" in output
+    assert seconds < 30, "the run must stop at the first timed-out test, not hang"
+
+
+def test_functional_test_hanging_at_import_fails_in_time(tmp_path):
+    solution = "import time\ntime.sleep(60)\n" + _ADD_TWO.format(body="        return a + b")
+    returncode, output, seconds = _run_final_test(tmp_path, solution, timeout=0.5)
+    assert returncode == 1, output
+    assert "Timed out after 0.5 seconds" in output
+    assert seconds < 30
+
+
+def test_functional_tests_within_the_limit_pass(tmp_path):
+    returncode, output, _ = _run_final_test(tmp_path, _ADD_TWO.format(body="        return a + b"), timeout=5)
+    assert returncode == 0, output
+
+
+@pytest.mark.parametrize(("timeout", "expected"), [(6, "6.0"), (None, "30.0")])
+def test_subprocess_timeout_comes_from_the_environment(tmp_path, timeout, expected):
+    """Stdin tests' limit: the variable when set, upstream's 30 s otherwise."""
+    _, output, _ = _run_final_test(tmp_path, _ADD_TWO.format(body="        return a + b"), timeout=timeout)
+    assert f"SUBPROCESS_TIMEOUT={expected}" in output
+
+
+def test_limit_each_test_case_is_idempotent_and_rejects_unknown_scripts():
+    patched = build.limit_each_test_case(_MINI_FINAL_TEST)
+    assert build.limit_each_test_case(patched) == patched
+    with pytest.raises(ValueError, match="upstream changed"):
+        build.limit_each_test_case("print('a different final_test.py')\n")
+    # Only one of the two lines: still an error, not a half-patched script
+    with pytest.raises(ValueError, match="run_functional_test_case"):
+        build.limit_each_test_case(build._TIMEOUT_LINE)
+
+
+def test_custom_timeout_total_budget_is_capped():
+    """An upper bound only: a problem with many tests still cannot hold its sandbox for over 300 s."""
+    sample = Sample(input="", metadata={"harbor_config": {"metadata": {"num_tests": 100}}})
+    lcb.custom_timeout(sample, test_case_timeout=6)
+    assert sample.metadata is not None
+    assert sample.metadata["verifier_timeout_sec"] == 300
+
+
+def test_custom_timeout_passes_the_per_test_limit_to_the_verifier():
+    sample = Sample(
+        input="", metadata={"harbor_config": {"metadata": {"num_tests": 4}}, "verifier_env": {"KEEP": "me"}}
+    )
+    lcb.custom_timeout(sample, test_case_timeout=6)
+    assert sample.metadata is not None
+    assert sample.metadata["verifier_env"] == {"KEEP": "me", build.TEST_CASE_TIMEOUT_ENV: "6"}
+    assert sample.metadata["verifier_timeout_sec"] == (6 + 3) * 4 + 5
+
+
 def _lcb_sample(question_id: str, contest_date: str, version: str, n_private: int) -> dict:
     private = json.dumps([{"input": str(i), "output": str(i), "testtype": "stdin"} for i in range(n_private)])
     return {
@@ -154,7 +290,7 @@ def test_task_toml_metadata_drives_filtering_and_verifier_timeout(tmp_path):
 
     sample = Sample(input="", metadata={"harbor_config": {"metadata": metadata}})
     lcb.custom_timeout(sample, test_case_timeout=6)
-    assert sample.metadata["verifier_timeout_sec"] == 6 * 4 + 5
+    assert sample.metadata["verifier_timeout_sec"] == (6 + 3) * 4 + 5
 
 
 @pytest.mark.parametrize(
@@ -262,7 +398,7 @@ def test_concurrent_builds_of_one_dataset_happen_once(tmp_path, monkeypatch):
 def test_shared_files_are_fetched_from_the_pinned_hub_version(monkeypatch):
     """Not `latest`, which moves with every new revision; and with a timeout, so a stalled hub cannot hang a build."""
     requests = pytest.importorskip("requests")
-    final_test = build._TEST_LOOP_TAIL  # enough for stop_at_first_failure to patch
+    final_test = _MINI_FINAL_TEST  # holds every line the final_test.py patches look for
     calls = []
 
     class _Response:

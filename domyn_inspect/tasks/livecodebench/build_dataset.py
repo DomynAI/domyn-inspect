@@ -269,6 +269,70 @@ def stop_at_first_failure(final_test: str) -> str:
     return final_test.replace(_TEST_LOOP_TAIL, _TEST_LOOP_TAIL + _STOP_AT_FAILURE, 1)
 
 
+# Upstream final_test.py limits each stdin test to a hard-coded 30 s, and functional tests (a method of Solution, called
+# in-process) not at all. Patched so that both take their limit from this variable, which the task sets from
+# test_case_timeout; functional tests get a SIGALRM timer per test, as official LiveCodeBench's testing_util does.
+TEST_CASE_TIMEOUT_ENV = "LCB_TEST_CASE_TIMEOUT"
+_TIMEOUT_LINE = "SUBPROCESS_TIMEOUT = 30\n"
+_TIMEOUT_FROM_ENV = '''\
+SUBPROCESS_TIMEOUT = float(os.environ.get("@ENV@", "30"))
+
+
+class _TestTimeout(BaseException):  # not an Exception: a solution's `except Exception` cannot swallow it
+    pass
+
+
+def _with_time_limit(test_name, fn, *args):
+    """fn(*args), failing the test if it runs over SUBPROCESS_TIMEOUT seconds (importing solution.py included)."""
+    import signal
+
+    def on_alarm(signum, frame):
+        raise _TestTimeout
+
+    previous = signal.signal(signal.SIGALRM, on_alarm)
+    signal.setitimer(signal.ITIMER_REAL, SUBPROCESS_TIMEOUT)
+    try:
+        return fn(*args)
+    except _TestTimeout:
+        print(f"(functional test) FAILED {test_name}: Timed out after {SUBPROCESS_TIMEOUT} seconds", flush=True)
+        return False
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+'''.replace("@ENV@", TEST_CASE_TIMEOUT_ENV)
+_FUNCTIONAL_CALL = (  # one line of upstream's, split here only to fit
+    "            test_passed = run_functional_test_case("
+    "input_data, expected_output, test_name, solution_path, test_case)\n"
+)
+_LIMITED_FUNCTIONAL_CALL = (
+    "            test_passed = _with_time_limit(\n"
+    "                test_name, run_functional_test_case, "
+    "input_data, expected_output, test_name, solution_path, test_case\n"
+    "            )\n"
+)
+
+
+def limit_each_test_case(final_test: str) -> str:
+    """``final_test.py`` patched to limit every test case, stdin or functional, to ``$LCB_TEST_CASE_TIMEOUT`` seconds.
+
+    Unchanged if already patched. Without the variable, the limit stays upstream's 30 s.
+
+    Raises:
+        ValueError: If a line this patches is not in ``final_test``: upstream changed, so the patch must be updated.
+    """
+    if _TIMEOUT_FROM_ENV in final_test and _LIMITED_FUNCTIONAL_CALL in final_test:
+        return final_test
+    for anchor in (_TIMEOUT_LINE, _FUNCTIONAL_CALL):
+        if anchor not in final_test:
+            error_msg = (
+                f"{anchor.strip()!r} not found in final_test.py: upstream changed, update limit_each_test_case()"
+            )
+            raise ValueError(error_msg)
+    return final_test.replace(_TIMEOUT_LINE, _TIMEOUT_FROM_ENV, 1).replace(
+        _FUNCTIONAL_CALL, _LIMITED_FUNCTIONAL_CALL, 1
+    )
+
+
 # The Harbor hub task the shared files are taken from (identical in every LiveCodeBench task), pinned by content
 # digest: a digest names one immutable version, where `latest` moves with every new revision. To update it, resolve
 # `latest` with inspect_harbor's HubClient().resolve_task_version("livecodebench", "abc377_g", "latest").
@@ -294,7 +358,9 @@ def _load_shared_files() -> dict[str, str]:
         response.raise_for_status()  # a pinned version that no longer exists fails here, rather than build without it
         shared_files[rel_path] = response.text
 
-    shared_files["tests/final_test.py"] = stop_at_first_failure(shared_files["tests/final_test.py"])
+    shared_files["tests/final_test.py"] = limit_each_test_case(
+        stop_at_first_failure(shared_files["tests/final_test.py"])
+    )
     return shared_files
 
 
@@ -369,7 +435,7 @@ def create_task_dir(sample: dict, output_dir: Path, shared_files: dict[str, str]
 # directories change (e.g. new task.toml metadata), while changing LCB_DATASET_REVISION or HARBOR_SHARED_TASK_REF
 # changes the stamp by itself. Either way, older caches are rebuilt rather than half-used.
 BUILD_MARKER = ".build_stamp"
-BUILD_STAMP = f"layout=3;rev={LCB_DATASET_REVISION};harbor={HARBOR_SHARED_TASK_REF}"
+BUILD_STAMP = f"layout=4;rev={LCB_DATASET_REVISION};harbor={HARBOR_SHARED_TASK_REF}"
 
 
 def _clear_task_dirs(output_dir: Path) -> None:

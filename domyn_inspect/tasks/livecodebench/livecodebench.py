@@ -23,7 +23,7 @@ from domyn_inspect.sandboxes.singularity import images
 from domyn_inspect.sandboxes.singularity.config import SingularitySandboxConfig
 from domyn_inspect.sandboxes.singularity.environment import SandboxCmdTimeoutError
 
-from .build_dataset import DATASET_VERSION_KEY, LCB_VERSIONS
+from .build_dataset import DATASET_VERSION_KEY, LCB_VERSIONS, TEST_CASE_TIMEOUT_ENV
 from .build_dataset import build_dataset as build_lcb_dataset
 
 logger = logging.getLogger(__name__)
@@ -215,21 +215,27 @@ def timeout_harbor_scorer(inner: Scorer) -> Scorer:
 
 
 def custom_timeout(sample: Sample, test_case_timeout: int) -> None:
-    """Set the sample's verifier timeout: one total budget for all its tests, scaled by how many there are.
+    """Set the sample's time limits: ``test_case_timeout`` seconds per test case, and a total budget for the verifier.
 
-    The budget is ``test_case_timeout * num_tests + 5`` seconds, capped at 300; ``num_tests`` is the task.toml metadata
-    counted when the dataset is built. It scales with the tests, as a per-test limit would, rather than giving every
-    problem the same budget. But it is a total, not a per-test limit: one test may use the time of others,
-    and each stdin test is still limited by upstream ``final_test.py``'s own 30 s (``SUBPROCESS_TIMEOUT``), while
-    functional tests have no limit of their own. A verifier that runs out of budget scores the sample 0 (see
-    :func:`timeout_harbor_scorer`).
+    The per-test limit reaches the patched ``final_test.py`` (see ``build_dataset.limit_each_test_case``) through the
+    verifier's environment, which inspect_harbor's scorer takes from the ``verifier_env`` metadata; a test that runs
+    over it fails. The verifier as a whole gets ``(test_case_timeout + 3) * num_tests + 5`` seconds, capped at 300,
+    with ``num_tests`` from the task.toml metadata counted when the dataset is built. That total is only an upper bound,
+    so a stuck verifier cannot hold its sandbox for long: the 3 s per test leave room for each test's own overhead
+    (e.g. starting a process for a stdin test), so that a solution whose every test passes in time is not failed by it.
+    A verifier that runs out of it scores the sample 0 (see :func:`timeout_harbor_scorer`).
     """
     max_timeout = 300  # seconds
     assert sample.metadata is not None
     num_tests = sample.metadata["harbor_config"]["metadata"]["num_tests"]
+    # Merged into whatever the task's [verifier.env] already sets
+    sample.metadata["verifier_env"] = {
+        **sample.metadata.get("verifier_env", {}),
+        TEST_CASE_TIMEOUT_ENV: str(test_case_timeout),
+    }
     # A total for all the tests, capped so that a problem with many tests cannot hold its sandbox for long
     sample.metadata["verifier_timeout_sec"] = min(
-        test_case_timeout * num_tests + 5,  # add some buffer time for overhead
+        (test_case_timeout + 3) * num_tests + 5,  # 3 s per test and 5 s in all for overhead
         max_timeout,
     )
 
@@ -265,10 +271,9 @@ def livecodebench(
     Args:
         sif_path: Path of the Singularity container the scorer runs solutions in; built from ``livecodebench.def``
             if no up-to-date image is there.
-        test_case_timeout: Seconds per test case in a problem's total time budget, not a limit on each test case:
-            a problem's tests get ``test_case_timeout * num_tests + 5`` seconds in all, capped at 300 (see
-            :func:`custom_timeout`), while each stdin test is still limited by upstream ``final_test.py``'s own 30 s.
-            The default, 6, is the official LiveCodeBench per-test limit.
+        test_case_timeout: Seconds allowed to each test case of a solution, stdin or functional; one that runs over
+            fails. The default, 6, is official LiveCodeBench's. A problem's verifier also gets an upper bound of
+            ``(test_case_timeout + 3) * num_tests + 5`` seconds in all, capped at 300 (see :func:`custom_timeout`).
         release: The LiveCodeBench release (e.g. ``release_v5``) or versions (e.g. ``v5_v6``) to evaluate.
         start_date: Only evaluate problems from this date on (``YYYY-MM-DD``).
         end_date: Only evaluate problems up to this date (``YYYY-MM-DD``).
