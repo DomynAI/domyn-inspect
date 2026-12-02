@@ -10,6 +10,7 @@ error mapping, cleanup -- not container behaviour. ``test_live.py`` checks the r
 from __future__ import annotations
 
 import base64
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -267,12 +268,28 @@ class TestBuild:
         assert "no build stamp" in caplog.text
 
     @pytest.mark.usefixtures("sif_cache")
-    async def test_refresh_env_forces_a_rebuild(self, fake_build, def_file, monkeypatch):
+    async def test_refresh_env_forces_a_rebuild_once_per_run(self, fake_build, def_file, monkeypatch):
         fake = fake_build()
-        await images.ensure_built(def_file)
+        path = await images.ensure_built(def_file)
+        os.utime(_stamp(path), (0, 0))  # built by an earlier run
         monkeypatch.setenv(images.ENV_REFRESH, "1")
         await images.ensure_built(def_file)
         assert len(fake.calls) == 2
+        # Refreshed during this run already: not rebuilt on every call (e.g. each time the task is constructed)
+        await images.ensure_built(def_file)
+        assert len(fake.calls) == 2
+
+    @pytest.mark.usefixtures("sif_cache")
+    async def test_refresh_env_with_concurrent_callers_rebuilds_once(self, fake_build, def_file, monkeypatch):
+        """Callers that waited on the lock for a refresh reuse it rather than each rebuild in turn."""
+        fake = fake_build()
+        path = await images.ensure_built(def_file)
+        os.utime(_stamp(path), (0, 0))
+        monkeypatch.setenv(images.ENV_REFRESH, "1")
+        async with anyio.create_task_group() as tg:
+            for _ in range(4):
+                tg.start_soon(images.ensure_built, def_file)
+        assert len(fake.calls) == 2, f"expected one refresh, got {len(fake.calls) - 1}"
 
     async def test_failed_build_raises_and_keeps_the_previous_image(self, sif_cache, fake_build, def_file):
         """Neither a half-built .sif nor a stamp for one may be left behind."""

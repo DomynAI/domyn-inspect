@@ -28,9 +28,7 @@ from .build_dataset import build_dataset as build_lcb_dataset
 
 logger = logging.getLogger(__name__)
 
-# The standard path LiveCodeBench tasks expect the solution at.  The
-# instruction.md for each task typically says where to write the file; for
-# the vast majority of LCB tasks this is /home/user/solution.py.
+# Where the solution is written: upstream test.sh runs /app/solution.py, and fails the sample when it is missing
 DEFAULT_SOLUTION_PATH = "/app/solution.py"
 
 
@@ -135,9 +133,8 @@ def livecodebench_generate(
     """Single-shot generate() solver for LiveCodeBench tasks.
 
     Args:
-        solution_path: Where to write the extracted code in the sandbox.
-            ``None`` (the default) auto-detects from the task instruction,
-            falling back to ``/home/user/solution.py``.
+        solution_path: Where to write the extracted code in the sandbox. ``None`` (the default) is
+            ``DEFAULT_SOLUTION_PATH`` (``/app/solution.py``), the only path upstream ``test.sh`` runs.
     """
 
     async def solve(state: TaskState, generate: Generate) -> TaskState:

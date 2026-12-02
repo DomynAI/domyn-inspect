@@ -104,12 +104,12 @@ def build_task_toml(
     return textwrap.dedent(f"""\
         version = "1.0"
 
-	[task]
-	name = "livecodebench/{question_id.lower()}"
+        [task]
+        name = "livecodebench/{question_id.lower()}"
         authors = []
-	keywords = []
+        keywords = []
 
-	[metadata]
+        [metadata]
         author_name = "Naman Jain"
         author_email = "naman_jain@berkeley.edu"
         difficulty = "{_escape_toml(difficulty)}"
@@ -120,22 +120,22 @@ def build_task_toml(
         {DATASET_VERSION_KEY} = "{dataset_version}"
         num_tests = {num_tests}
 
-	[verifier]
+        [verifier]
         timeout_sec = 180.0
 
-	[agent]
+        [agent]
         timeout_sec = 360.0
 
-	[environment]
+        [environment]
         build_timeout_sec = 400.0
         cpus = 1
         memory = "2G"
         storage = "4G"
-	allow_internet = false
+        allow_internet = false
 
-	[verifier.env]
+        [verifier.env]
 
-	[solution.env]
+        [solution.env]
     """)
 
 
