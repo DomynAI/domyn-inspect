@@ -216,13 +216,13 @@ def custom_timeout(sample: Sample, test_case_timeout: int) -> None:
 
     The per-test limit reaches the patched ``final_test.py`` (see ``build_dataset.limit_each_test_case``) through the
     verifier's environment, which inspect_harbor's scorer takes from the ``verifier_env`` metadata; a test that runs
-    over it fails. The verifier as a whole gets ``(test_case_timeout + 3) * num_tests + 5`` seconds, capped at 300,
-    with ``num_tests`` from the task.toml metadata counted when the dataset is built. That total is only an upper bound,
-    so a stuck verifier cannot hold its sandbox for long: the 3 s per test leave room for each test's own overhead
+    over it fails. The verifier as a whole gets ``(test_case_timeout + 3) * num_tests + 5`` seconds, with ``num_tests``
+    from the task.toml metadata counted when the dataset is built. Like official LiveCodeBench's
+    ``(timeout + 1) * num_tests + 5``, and uncapped like it, that total is only an upper bound so a stuck verifier
+    cannot hold its sandbox forever: the 3 s per test leave more room than upstream's 1 s for each test's own overhead
     (e.g. starting a process for a stdin test), so that a solution whose every test passes in time is not failed by it.
     A verifier that runs out of it scores the sample 0 (see :func:`timeout_harbor_scorer`).
     """
-    max_timeout = 300  # seconds
     assert sample.metadata is not None
     num_tests = sample.metadata["harbor_config"]["metadata"]["num_tests"]
     # Merged into whatever the task's [verifier.env] already sets
@@ -230,11 +230,8 @@ def custom_timeout(sample: Sample, test_case_timeout: int) -> None:
         **sample.metadata.get("verifier_env", {}),
         TEST_CASE_TIMEOUT_ENV: str(test_case_timeout),
     }
-    # A total for all the tests, capped so that a problem with many tests cannot hold its sandbox for long
-    sample.metadata["verifier_timeout_sec"] = min(
-        (test_case_timeout + 3) * num_tests + 5,  # 3 s per test and 5 s in all for overhead
-        max_timeout,
-    )
+    # A total for all the tests: 3 s per test and 5 s in all for overhead
+    sample.metadata["verifier_timeout_sec"] = (test_case_timeout + 3) * num_tests + 5
 
 
 def _ensure_built_sync(def_file: Path, sif_path: Path | None = None) -> Path:
@@ -270,7 +267,7 @@ def livecodebench(
             if no up-to-date image is there.
         test_case_timeout: Seconds allowed to each test case of a solution, stdin or functional; one that runs over
             fails. The default, 6, is official LiveCodeBench's. A problem's verifier also gets an upper bound of
-            ``(test_case_timeout + 3) * num_tests + 5`` seconds in all, capped at 300 (see :func:`custom_timeout`).
+            ``(test_case_timeout + 3) * num_tests + 5`` seconds in all (see :func:`custom_timeout`).
         release: The LiveCodeBench release (e.g. ``release_v5``) or versions (e.g. ``v5_v6``) to evaluate.
         start_date: Only evaluate problems from this date on (``YYYY-MM-DD``).
         end_date: Only evaluate problems up to this date (``YYYY-MM-DD``).

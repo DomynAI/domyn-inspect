@@ -239,12 +239,12 @@ def test_limit_each_test_case_is_idempotent_and_rejects_unknown_scripts():
         build.limit_each_test_case(build._TIMEOUT_LINE)
 
 
-def test_custom_timeout_total_budget_is_capped():
-    """An upper bound only: a problem with many tests still cannot hold its sandbox for over 300 s."""
+def test_custom_timeout_total_budget_is_not_capped():
+    """Uncapped, as official LiveCodeBench: a problem with many tests gets room for every one of them."""
     sample = Sample(input="", metadata={"harbor_config": {"metadata": {"num_tests": 100}}})
     lcb.custom_timeout(sample, test_case_timeout=6)
     assert sample.metadata is not None
-    assert sample.metadata["verifier_timeout_sec"] == 300
+    assert sample.metadata["verifier_timeout_sec"] == (6 + 3) * 100 + 5
 
 
 def test_custom_timeout_passes_the_per_test_limit_to_the_verifier():
