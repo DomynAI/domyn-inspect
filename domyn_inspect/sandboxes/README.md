@@ -84,9 +84,10 @@ one is already there, and returns its path. `sif_path` defaults to `<INSPECT_SIN
 given path is used as is.
 
 - **Rebuilt when the `.def` changes.** The digest of the `.def` is kept next to the image, in `<sif>.build_stamp`, and
-  a mismatch triggers a rebuild. A `.sif` with no stamp (e.g. built by hand) is used as is, with a warning; set
-  `INSPECT_SINGULARITY_SIF_REFRESH=1` to rebuild it. Note that only the `.def`'s own bytes are hashed: a moving base image
-  (`From: python:3.11-slim`) or a file copied in by `%files` that changes does not trigger a rebuild.
+  a mismatch triggers a rebuild; nothing else does (`INSPECT_SINGULARITY_SIF_REFRESH` only applies to pulled images). A
+  `.sif` with no stamp (e.g. built by hand) is used as is, with a warning; delete it to have it rebuilt. Note that only
+  the `.def`'s own bytes are hashed: a moving base image (`From: python:3.11-slim`) or a file copied in by `%files` that
+  changes does not trigger a rebuild.
 - **Safe to run concurrently**, as pulls are: builds are file-locked, written to `.partial.<pid>` then renamed, and the
   stamp is written last, so a killed build never leaves a broken `.sif` or a stamp for one.
 - **Where the build runs.** Building needs internet (to fetch the base image) and, depending on how Singularity is
@@ -110,7 +111,7 @@ may be built inside a running event loop (`inspect eval`), where `anyio.run` fai
 | Variable | Default | Purpose |
 |---|---|---|
 | `INSPECT_SINGULARITY_SIF_DIR` | `./.cache/singularity_sif` | `.sif` cache, shared across runs; default target of builds. |
-| `INSPECT_SINGULARITY_SIF_REFRESH` | unset | `1` re-pulls images already in the cache, and rebuilds images built from a `.def`. |
+| `INSPECT_SINGULARITY_SIF_REFRESH` | unset | `1` re-pulls images already in the cache. Images built from a `.def` are only rebuilt when it changes. |
 | `INSPECT_SINGULARITY_BUILD_LAUNCHER` | unset (build in place) | Command put in front of `singularity build` (e.g. `srun ...`); see [Building an image from a `.def`](#building-an-image-from-a-def). |
 | `INSPECT_SINGULARITY_BUILD_ARGS` | unset | Extra flags for `singularity build` (e.g. `--fakeroot`). |
 | `INSPECT_SINGULARITY_OVERLAY_DIR` | `/dev/shm` | Per-sample overlay files and work directories. |

@@ -102,23 +102,12 @@ def _stamp_path(sif_path: Path) -> Path:
     return sif_path.with_name(sif_path.name + ".build_stamp")
 
 
-# With $INSPECT_SINGULARITY_SIF_REFRESH=1, a build stamped since this process started is already refreshed: rebuilt
-# once per run, not on every ensure_built call (e.g. each time a task is constructed), nor again by every job that
-# waited on the lock for it.
-_PROCESS_STARTED = time.time()
-
-
-def _built_this_run(sif_path: Path) -> bool:
-    stamp = _stamp_path(sif_path)
-    return stamp.exists() and stamp.stat().st_mtime >= _PROCESS_STARTED
-
-
 def _is_built(sif_path: Path, digest: str) -> bool:
     if not sif_path.exists():
         return False
     stamp = _stamp_path(sif_path)
     if not stamp.exists():
-        logger.warning("%s has no build stamp: using it as is (set %s=1 to rebuild)", sif_path, ENV_REFRESH)
+        logger.warning("%s has no build stamp: using it as is (delete it to rebuild it)", sif_path)
         return True
     return stamp.read_text(encoding="utf-8").strip() == digest
 
@@ -137,19 +126,14 @@ async def ensure_built(def_file: Path, sif_path: Path | None = None) -> Path:
     digest = _def_digest(def_file)
     sif_path = sif_path or cache_dir() / f"{def_file.stem}.sif"
 
-    force = os.environ.get(ENV_REFRESH) == "1"
-
-    def up_to_date() -> bool:
-        return _is_built(sif_path, digest) and (not force or _built_this_run(sif_path))
-
-    if up_to_date():
+    if _is_built(sif_path, digest):
         return sif_path
 
     lock = FileLock(str(sif_path) + ".lock", timeout=LOCK_TIMEOUT_SECONDS, thread_local=False)
     await anyio.to_thread.run_sync(lock.acquire)
     try:
-        # Re-check under the lock: whoever held it may have just built (or refreshed) this.
-        if up_to_date():
+        # Re-check under the lock: whoever held it may have just built this.
+        if _is_built(sif_path, digest):
             return sif_path
 
         # A distinct temp name per process, renamed into place only on success.
