@@ -30,19 +30,21 @@ def require_grader() -> Solver:
 async def grade[T](
     messages: list[ChatMessage],
     parse: Callable[[str], T | None],
-    reminder: str,
+    reminder: str | None,
     config: GenerateConfig | None = None,
     attempts: int = GRADER_ATTEMPTS,
 ) -> tuple[T | None, str, int]:
-    """Ask the ``grader`` role until ``parse`` accepts its reply, reminding it of the format after each miss.
+    """Ask the ``grader`` role until ``parse`` accepts its reply.
 
-    The grader runs at temperature 0, so resending the same prompt would most likely return the same reply. Instead
-    the conversation goes on: the unparseable reply, then ``reminder``. The prompt in ``messages`` is sent unchanged.
+    After a reply ``parse`` rejects, the next call either goes on with the conversation (the unparseable reply, then
+    ``reminder``) or, with no ``reminder``, sends ``messages`` again as they are. The grader runs at temperature 0, so
+    a resent prompt most likely gets the same reply; a task resends only to follow a reference grader that does.
+    Either way the prompt in ``messages`` is sent unchanged.
 
     Args:
         messages: The grading prompt.
         parse: Turns a reply into a grade, or None when the reply is not one.
-        reminder: The message sent after a reply ``parse`` rejects.
+        reminder: The message sent after a reply ``parse`` rejects; None resends ``messages`` alone.
         config: The generation config of the grader's calls; None keeps the role's own.
         attempts: The grader calls made at most.
 
@@ -57,5 +59,6 @@ async def grade[T](
         completion = result.completion
         if (parsed := parse(completion)) is not None:
             return parsed, completion, attempt
-        messages += [result.message, ChatMessageUser(content=reminder)]
+        if reminder is not None:
+            messages += [result.message, ChatMessageUser(content=reminder)]
     return None, completion, attempts
