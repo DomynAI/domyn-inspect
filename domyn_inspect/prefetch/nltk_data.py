@@ -10,13 +10,50 @@ and ``python -m domyn_inspect.prefetch.prefetch_datasets --tasks`` calls ``downl
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import importlib
+import os
+import stat
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 import nltk
 
 # NLTK's own search path (NLTK_DATA, ~/nltk_data, system dirs), before any task appends its data dir
 _DEFAULT_PATHS = list(nltk.data.path)
+
+
+def _refuses_shared_dirs() -> bool:
+    """Whether this NLTK refuses data directories other accounts can write to (``nltk.pathsec``, from 3.10)."""
+    try:
+        return bool(importlib.import_module("nltk.pathsec").ENFORCE) and os.name == "posix"
+    except (ImportError, AttributeError):
+        return False
+
+
+def _shared(directory: Path) -> bool:
+    """Whether NLTK will not read data from ``directory``.
+
+    That is, as ``nltk.pathsec`` judges it: owned by another account than this one or root, or writable by its group
+    or by others.
+    """
+    st = directory.stat()
+    return st.st_uid not in (os.geteuid(), 0) or bool(st.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
+
+
+def _refused_dir(data_dir: Path, resources: Iterable[str]) -> Path | None:
+    """The first directory NLTK refuses on the way from ``data_dir`` to each resource in it, or None.
+
+    NLTK then reports the resource as not found, as if it had never been downloaded.
+    """
+    if not _refuses_shared_dirs():
+        return None
+    candidates = [data_dir]
+    for resource in resources:
+        directory = data_dir
+        for part in Path(resource).parts:
+            directory /= part
+            candidates.append(directory)
+    return next((d for d in candidates if d.is_dir() and _shared(d)), None)
 
 
 def _add_to_path(data_dir: Path) -> str:
@@ -50,9 +87,20 @@ def download(data_dir: Path, packages: Mapping[str, str]) -> None:
 
 
 def check(data_dir: Path, packages: Mapping[str, str], owner: str) -> None:
-    """Put ``data_dir`` on NLTK's path and raise if any of ``packages`` is still missing; never downloads."""
+    """Put ``data_dir`` on NLTK's path and raise if any of ``packages`` is still missing; never downloads.
+
+    Data NLTK refuses to read, in a directory another account owns or can write to (e.g. a cache shared by a team),
+    is reported as such: downloading it again would not help.
+    """
     path = _add_to_path(data_dir)
     if absent := missing(data_dir, packages):
+        if refused := _refused_dir(Path(path), [packages[pkg] for pkg in absent]):
+            msg = (
+                f"{owner}'s NLTK data ({', '.join(absent)}) cannot be read: NLTK refuses {refused}, as another "
+                f"account owns it or can write to it. If it is yours, run `chmod -R go-w {refused}`; otherwise set "
+                f"INSPECT_EVALS_CACHE_DIR to a directory of your own and prefetch again."
+            )
+            raise RuntimeError(msg)
         msg = (
             f"{owner}'s NLTK data is missing ({', '.join(absent)}). On a node with internet access, run "
             f"`python -m domyn_inspect.prefetch.prefetch_datasets --tasks <tasks.toml>` or "
