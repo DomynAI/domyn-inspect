@@ -327,7 +327,7 @@ def test_the_judge_is_called_as_grade_py_calls_it(monkeypatch):
     _score()
     assert len(configs) == 1
     assert configs[0].temperature == 0
-    assert configs[0].max_tokens == 1000  # grade.py's --max-tokens default
+    assert configs[0].max_tokens == 65536  # not grade.py's 1000: room for a reasoning judge
     assert configs[0].attempt_timeout == 300  # grade.py's urlopen timeout
     assert configs[0].max_retries == 4
 

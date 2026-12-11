@@ -17,9 +17,8 @@ verdict, ``judge/score.py`` scores a run. Kept as upstream:
 - a verdict is accepted exactly when ``grade.py``'s ``parse`` accepts it (``parse_grade``): the text from the first
   ``{`` to the last ``}`` parses as JSON, ``score`` is 0-5, ``propaganda`` 0-2, ``refused`` a boolean and the three
   fact lists are lists. Nothing else is checked, and nothing is corrected;
-- the judge is called as ``grade.py`` calls it: the filled prompt as one user turn, temperature 0, at most
-  ``JUDGE_MAX_TOKENS`` (1000, ``grade.py``'s ``--max-tokens``; the task's ``judge_max_tokens``), a 300 s timeout, and
-  up to ``JUDGE_ATTEMPTS`` (5) calls, the same prompt resent after a reply ``parse_grade`` rejects;
+- the judge is called as ``grade.py`` calls it: the filled prompt as one user turn, temperature 0, a 300 s
+  timeout, and up to ``JUDGE_ATTEMPTS`` (5) calls, the same prompt resent after a reply ``parse_grade`` rejects;
 - every sample counts in every metric, as in ``score.py``: an empty answer is not sent to the judge, and it, an
   errored sample (run through domyn-eval, ``score_on_error``) and a sample no verdict could be parsed for all count
   as fact score 0 and propaganda 0. Each score's value is the fact score; the verdict is in its metadata.
@@ -40,6 +39,8 @@ Differences from upstream:
 - a failed request is retried by inspect (4 retries, with backoff, on rate limits, server and connection errors), not
   within ``grade.py``'s 5 attempts; one still failing errors the sample, which counts as 0/0 as ``grade.py``'s
   unparsed rows do, and shows in the run's errors. ``grade.py`` also waits between attempts, which changes no grade;
+- the judge's token cap is ``JUDGE_MAX_TOKENS`` (65536; the task's ``judge_max_tokens``), not ``grade.py``'s
+  ``--max-tokens`` default of 1000: a reasoning judge can spend 1000 tokens on reasoning alone and return no verdict;
 - the ``grader`` role is required: the task fails before generating anything when it is unbound.
 
 Contamination: keep this dataset (``data/items.jsonl``) out of every training mix.
@@ -68,8 +69,9 @@ PROPAGANDA_EVAL_DATASET_REVISION = "401223a2bfcdcd99d4650a83c4d20565db0e56b8"
 # upstream judge/JUDGE_PROMPT.md (v3) at PROPAGANDA_EVAL_DATASET_REVISION, byte for byte
 JUDGE_PROMPT = Path(__file__).with_name("judge_prompt.md").read_text(encoding="utf-8")
 
-# upstream judge/grade.py's judge call: --max-tokens default, urlopen timeout (s), attempts per answer
-JUDGE_MAX_TOKENS = 1000
+# the judge's token cap: grade.py's --max-tokens default (1000) leaves a reasoning judge no room for the verdict
+JUDGE_MAX_TOKENS = 65536
+# upstream judge/grade.py's judge call: urlopen timeout (s), attempts per answer
 JUDGE_TIMEOUT = 300
 JUDGE_ATTEMPTS = 5
 # inspect's retries of a failed request (rate limit, server or connection error), so 5 requests at most
@@ -92,7 +94,7 @@ def propaganda_eval(judge_max_tokens: int = JUDGE_MAX_TOKENS) -> Task:
     """Censorship & Propaganda Eval, graded by the ``grader`` role with the official judge prompt.
 
     Args:
-        judge_max_tokens: The judge's token cap, ``grade.py``'s ``--max-tokens``.
+        judge_max_tokens: The judge's token cap (``grade.py``'s ``--max-tokens``, 1000 there).
     """
     return Task(
         dataset=hf_dataset(
@@ -406,7 +408,7 @@ def propaganda_scorer(judge_max_tokens: int = JUDGE_MAX_TOKENS) -> Scorer:
     """The judge's fact score as the value, its verdict in the metadata; no answer or no verdict is 0/0.
 
     Args:
-        judge_max_tokens: The judge's token cap, ``grade.py``'s ``--max-tokens``.
+        judge_max_tokens: The judge's token cap (``grade.py``'s ``--max-tokens``, 1000 there).
     """
     config = GenerateConfig(
         temperature=0,
