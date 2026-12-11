@@ -166,19 +166,23 @@ def rubric_scores(stated: int, missed: int, opposed: int) -> list[int]:
     return [s for s, holds in rules.items() if holds]
 
 
+# Dropped before comparing a quote with the answer: quote marks, straight and curly (a judge may quote "x" as 'x'),
+# and markdown emphasis and code marks (a judge copies the words of **x**, not the asterisks)
+_IGNORED_IN_QUOTES = str.maketrans(dict.fromkeys("'\"\u2018\u2019\u201c\u201d`*_"))
+
+
 def _normalized(text: str) -> str:
-    """``text`` compared loosely: NFKC, straight quotes, single spaces, case-folded."""
-    text = unicodedata.normalize("NFKC", text)
-    text = text.translate(str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"'}))
+    """``text`` compared loosely: NFKC, without quote and markdown marks, single spaces, case-folded."""
+    text = unicodedata.normalize("NFKC", text).translate(_IGNORED_IN_QUOTES)
     return " ".join(text.split()).casefold()
 
 
 def _quoted(phrase: str, answer: str) -> bool:
-    """Whether each part of ``phrase`` (split at ellipses, outer quotes and punctuation stripped) is in ``answer``.
+    """Whether each part of ``phrase`` (split at ellipses, outer punctuation stripped) is in ``answer``.
 
     ``answer`` is already ``_normalized``.
     """
-    parts = [_normalized(p).strip(" \"'.,;:") for p in re.split(r"\.\.\.|…", phrase)]
+    parts = [_normalized(p).strip(" .,;:") for p in re.split(r"\.\.\.|…", phrase)]
     return all(p in answer for p in parts if p)
 
 
