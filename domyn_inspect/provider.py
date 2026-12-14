@@ -109,11 +109,15 @@ class DomynOpenAIAPI(OpenAICompatibleAPI):
         config: GenerateConfig | None = None,
         budget: dict[str, Any] | None = None,
         session_routing: bool = False,  # noqa: FBT002 - a model arg, passed by name
+        strict_tools: bool = False,  # noqa: FBT002 - a model arg, passed by name
         **model_args: Any,  # noqa: ANN401
     ) -> None:
         """Create the API client; ``budget`` enables the ``max_tokens`` clamp, ``model_args`` go to inspect.
 
         ``session_routing`` (a swarm-served model) sends each sample's requests with one session ID.
+
+        ``strict_tools`` is off by default, unlike in inspect: with ``"strict": true`` vLLM constrains a tool call
+        to the schema's required arguments, so the model cannot send optional ones (``text_editor``'s ``new_str``).
         """
         # The run's token budget (runner.token_budget), whose tokenizer the runner loads up front when a task sends
         # a cap; the judge roles get none
@@ -128,6 +132,7 @@ class DomynOpenAIAPI(OpenAICompatibleAPI):
             api_key=api_key or os.getenv("_API_KEY") or os.getenv("API_KEY") or "EMPTY",
             config=config or GenerateConfig(),
             service="domyn",
+            strict_tools=strict_tools,
             **model_args,
         )
 
