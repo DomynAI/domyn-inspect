@@ -38,6 +38,22 @@ def _role_players(model_cfg: DomynInspectConfig) -> dict[str, tuple[str, ModelCo
     return players
 
 
+def check_grader(tasks: list[Any], players: dict[str, tuple[str, ModelConfig]]) -> None:
+    """Fail before ``eval_set`` when a task needs the ``grader`` role (``requires_grader``) and no ``[judge]`` plays it.
+
+    The task's own ``require_grader()`` solver stops the run only when ``fail_on_error`` makes its error fatal; with
+    ``fail_on_error = false`` every sample would be scored as errored and the run would report success.
+    """
+    from domyn_inspect.grader import requires_grader
+
+    if "grader" in players:
+        return
+    needing = [task.display_name or task.name for task in tasks if requires_grader(task)]
+    if needing:
+        msg = f"{', '.join(needing)}: graded by the grader role, which needs a [judge] section in the model config"
+        raise click.UsageError(msg)
+
+
 def _build_model_roles(model_cfg: DomynInspectConfig, *, client_timeout: float) -> dict[str, Any]:
     """The inspect model roles, each on the model playing it (``_role_players``).
 
@@ -240,8 +256,9 @@ def run_eval(
     gen_kwargs["max_retries"] = model_cfg.general.max_retries
 
     # The models any task gets from get_model(role="user") and get_model(role="grader")
-    model_roles = _build_model_roles(model_cfg, client_timeout=http_timeout_s)
     players = _role_players(model_cfg)
+    check_grader(resolved, players)
+    model_roles = _build_model_roles(model_cfg, client_timeout=http_timeout_s)
     for role, label in (("user", "User role"), ("grader", "Grader role")):
         if role in players:
             section, player = players[role]

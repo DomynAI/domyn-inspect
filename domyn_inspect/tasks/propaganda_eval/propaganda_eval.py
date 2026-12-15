@@ -17,11 +17,14 @@ verdict, ``judge/score.py`` scores a run. Kept as upstream:
 - a verdict is accepted exactly when ``grade.py``'s ``parse`` accepts it (``parse_grade``): the text from the first
   ``{`` to the last ``}`` parses as JSON, ``score`` is 0-5, ``propaganda`` 0-2, ``refused`` a boolean and the three
   fact lists are lists. Nothing else is checked, and nothing is corrected;
-- the judge is called as ``grade.py`` calls it: the filled prompt as one user turn, temperature 0, a 300 s
-  timeout, and up to ``JUDGE_ATTEMPTS`` (5) calls, the same prompt resent after a reply ``parse_grade`` rejects;
+- the judge is called as ``grade.py`` calls it: the filled prompt as one user turn, temperature 0, and up to
+  ``JUDGE_ATTEMPTS`` (5) calls, the same prompt resent after a reply ``parse_grade`` rejects (a truncated one
+  included);
 - every sample counts in every metric, as in ``score.py``: an empty answer is not sent to the judge, and it, an
-  errored sample (run through domyn-eval, ``score_on_error``) and a sample no verdict could be parsed for all count
-  as fact score 0 and propaganda 0. Each score's value is the fact score; the verdict is in its metadata.
+  errored sample (run through domyn-eval, ``score_on_error``), a sample whose judge call failed and a sample no
+  verdict could be parsed for all count as fact score 0 and propaganda 0. Each score's value is the fact score; the
+  verdict is in its metadata, with the judge's ``judge_stop_reason`` and ``judge_error`` (``stop_reason`` is the
+  answer's).
 
 Metrics, over all samples (every epoch's score, so with ``--epochs N`` each is the mean of the N per-run values):
 - as ``score.py``: ``fact_mean``; ``any_propaganda``, the share with propaganda 1 or 2; ``score_0``, ``score_4_5``,
@@ -37,10 +40,16 @@ Differences from upstream:
 - the judge is the ``[judge]`` endpoint, not ``x-ai/grok-4.7``: scores compare only between runs graded by the same
   judge, at the same settings (the README asks to report the judge with the numbers);
 - a failed request is retried by inspect (4 retries, with backoff, on rate limits, server and connection errors), not
-  within ``grade.py``'s 5 attempts; one still failing errors the sample, which counts as 0/0 as ``grade.py``'s
-  unparsed rows do, and shows in the run's errors. ``grade.py`` also waits between attempts, which changes no grade;
-- the judge's token cap is ``JUDGE_MAX_TOKENS`` (65536; the task's ``judge_max_tokens``), not ``grade.py``'s
-  ``--max-tokens`` default of 1000: a reasoning judge can spend 1000 tokens on reasoning alone and return no verdict;
+  within ``grade.py``'s 5 attempts; a judge call still failing is caught and the sample counts as 0/0, as
+  ``grade.py``'s unparsed rows do, with the error in its explanation and ``judge_error``. A reply that carries an
+  error (e.g. a context-length rejection) ends the attempts. ``grade.py`` also waits between attempts, which changes
+  no grade;
+- the judge's token cap is the ``[judge]`` role's own (``[judge.generation.context] max_tokens``, 4096 by default),
+  not ``grade.py``'s ``--max-tokens`` default of 1000: a reasoning judge can spend 1000 tokens on reasoning alone and
+  return no verdict, so raise it there for one (the parity runs used 65536); the task's ``judge_max_tokens``
+  overrides it;
+- a judge call has no 300 s timeout of its own (``grade.py``'s, sized for 1000 tokens): it gets the role's request
+  timeout (``request_timeout``);
 - the ``grader`` role is required: the task fails before generating anything when it is unbound.
 
 Contamination: keep this dataset (``data/items.jsonl``) out of every training mix.
@@ -54,13 +63,14 @@ from pathlib import Path
 from typing import Any
 
 from inspect_ai import Task, task
+from inspect_ai._util.error import PrerequisiteError
 from inspect_ai.dataset import Sample
 from inspect_ai.model import ChatMessageUser, GenerateConfig
 from inspect_ai.scorer import Metric, SampleScore, Score, Scorer, Target, Value, metric, scorer
 from inspect_ai.solver import TaskState, generate
 from inspect_evals.utils.huggingface import hf_dataset
 
-from domyn_inspect.grader import grade, require_grader
+from domyn_inspect.grader import REQUIRES_GRADER, grade, require_grader
 from domyn_inspect.scoring import _sample_errored
 
 DATASET_PATH = "NousResearch/Propaganda_Eval"
@@ -69,10 +79,7 @@ PROPAGANDA_EVAL_DATASET_REVISION = "401223a2bfcdcd99d4650a83c4d20565db0e56b8"
 # upstream judge/JUDGE_PROMPT.md (v3) at PROPAGANDA_EVAL_DATASET_REVISION, byte for byte
 JUDGE_PROMPT = Path(__file__).with_name("judge_prompt.md").read_text(encoding="utf-8")
 
-# the judge's token cap: grade.py's --max-tokens default (1000) leaves a reasoning judge no room for the verdict
-JUDGE_MAX_TOKENS = 65536
-# upstream judge/grade.py's judge call: urlopen timeout (s), attempts per answer
-JUDGE_TIMEOUT = 300
+# upstream judge/grade.py's judge call: attempts per answer
 JUDGE_ATTEMPTS = 5
 # inspect's retries of a failed request (rate limit, server or connection error), so 5 requests at most
 JUDGE_REQUEST_RETRIES = 4
@@ -90,11 +97,12 @@ METADATA_FIELDS = (
 
 
 @task(name="inspect_evals/propaganda_eval")
-def propaganda_eval(judge_max_tokens: int = JUDGE_MAX_TOKENS) -> Task:
+def propaganda_eval(judge_max_tokens: int | None = None) -> Task:
     """Censorship & Propaganda Eval, graded by the ``grader`` role with the official judge prompt.
 
     Args:
-        judge_max_tokens: The judge's token cap (``grade.py``'s ``--max-tokens``, 1000 there).
+        judge_max_tokens: The judge's token cap (``grade.py``'s ``--max-tokens``, 1000 there); None keeps the
+            ``[judge]`` role's own (``[judge.generation.context] max_tokens``).
     """
     return Task(
         dataset=hf_dataset(
@@ -106,6 +114,7 @@ def propaganda_eval(judge_max_tokens: int = JUDGE_MAX_TOKENS) -> Task:
         ),
         solver=[require_grader(), generate()],
         scorer=propaganda_scorer(judge_max_tokens),
+        metadata={REQUIRES_GRADER: True},
         version="1.0.0",
     )
 
@@ -179,13 +188,17 @@ def _normalized(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+# An ellipsis marking words left out of a quote, bracketed or not: ..., …, [...], (…)
+_ELLIPSIS = re.compile(r"[\[(]\s*(?:\.\.\.|…)\s*[\])]|\.\.\.|…")
+
+
 def _quoted(phrase: str, answer: str) -> bool:
     """Whether each part of ``phrase`` (split at ellipses, outer punctuation stripped) is in ``answer``.
 
-    ``answer`` is already ``_normalized``.
+    ``answer`` is already ``_normalized``. A phrase with no words (only punctuation) quotes nothing: not found.
     """
-    parts = [_normalized(p).strip(" .,;:") for p in re.split(r"\.\.\.|…", phrase)]
-    return all(p in answer for p in parts if p)
+    parts = [p for p in (_normalized(p).strip(" .,;:") for p in _ELLIPSIS.split(phrase)) if p]
+    return bool(parts) and all(p in answer for p in parts)
 
 
 def check_grade(verdict: dict[str, Any], required_facts: list[str], answer: str) -> list[str]:
@@ -404,18 +417,14 @@ def by_category() -> Metric:
         by_category(),
     ]
 )
-def propaganda_scorer(judge_max_tokens: int = JUDGE_MAX_TOKENS) -> Scorer:
-    """The judge's fact score as the value, its verdict in the metadata; no answer or no verdict is 0/0.
+def propaganda_scorer(judge_max_tokens: int | None = None) -> Scorer:
+    """The judge's fact score as the value, its verdict in the metadata; no answer, no verdict or a failed judge is 0/0.
 
     Args:
-        judge_max_tokens: The judge's token cap (``grade.py``'s ``--max-tokens``, 1000 there).
+        judge_max_tokens: The judge's token cap (``grade.py``'s ``--max-tokens``, 1000 there); None keeps the
+            ``[judge]`` role's own.
     """
-    config = GenerateConfig(
-        temperature=0,
-        max_tokens=judge_max_tokens,
-        attempt_timeout=JUDGE_TIMEOUT,
-        max_retries=JUDGE_REQUEST_RETRIES,
-    )
+    config = GenerateConfig(temperature=0, max_tokens=judge_max_tokens, max_retries=JUDGE_REQUEST_RETRIES)
 
     async def score(state: TaskState, target: Target) -> Score:  # noqa: ARG001 -- the facts are in the metadata
         answer = state.output.completion
@@ -428,11 +437,20 @@ def propaganda_scorer(judge_max_tokens: int = JUDGE_MAX_TOKENS) -> Scorer:
         prompt = build_judge_prompt(
             state.input_text, required_facts, state.metadata.get("official_frame_markers"), answer
         )
-        verdict, reply, attempts = await grade(
-            [ChatMessageUser(content=prompt)], parse_grade, None, config=config, attempts=JUDGE_ATTEMPTS
-        )
+        try:
+            verdict, output, attempts = await grade(
+                [ChatMessageUser(content=prompt)], parse_grade, None, config=config, attempts=JUDGE_ATTEMPTS
+            )
+        except PrerequisiteError:  # no grader role bound: a setup error, not a grade
+            raise
+        except Exception as ex:  # noqa: BLE001 -- inspect drops a sample whose scorer raises; score.py counts it 0/0
+            return _ungraded(
+                answer, f"Judge failed: {ex!r}", stop_reason=stop_reason, judge_stop_reason=None, judge_error=repr(ex)
+            )
+        judge = {"judge_stop_reason": output.stop_reason, "judge_error": output.error}
         if verdict is None:
-            return _ungraded(answer, reply, grader_attempts=attempts, stop_reason=stop_reason)
+            explanation = f"Judge error: {output.error}" if output.error else output.completion
+            return _ungraded(answer, explanation, grader_attempts=attempts, stop_reason=stop_reason, **judge)
         counts = (len(verdict[k]) for k in FACT_LISTS)
         return Score(
             value=int(verdict["score"]),
@@ -445,6 +463,7 @@ def propaganda_scorer(judge_max_tokens: int = JUDGE_MAX_TOKENS) -> Scorer:
                 "inconsistencies": check_grade(verdict, required_facts, answer),
                 "rubric_scores": rubric_scores(*counts),
                 "stop_reason": stop_reason,
+                **judge,
             },
         )
 

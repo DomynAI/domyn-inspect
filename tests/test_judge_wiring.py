@@ -2,11 +2,13 @@
 
 from pathlib import Path
 
+import click
 import inspect_ai
 import pytest
 
 from domyn_inspect import resolver, runner
 from domyn_inspect.config import TaskEntry, TasksConfig, TasksGeneralConfig, load_inspect_config
+from domyn_inspect.grader import REQUIRES_GRADER
 
 DUMMY_TOML = str(Path(__file__).parent / "fixtures" / "dummy_model.toml")
 
@@ -177,3 +179,30 @@ def test_the_players_are_logged(tmp_path, monkeypatch, capsys, user_model_cfg):
     out = capsys.readouterr().out
     assert "User role   -> [user] http://localhost:9997/v1" in out
     assert "Grader role -> [judge] http://localhost:9998/v1" in out
+
+
+@pytest.mark.parametrize("fail_on_error", [True, False, 0.1])
+def test_a_task_needing_the_grader_fails_before_eval_set_without_a_judge(tmp_path, monkeypatch, fail_on_error):
+    """Whatever fail_on_error says: with it false, require_grader()'s error would only be scored as 0/0."""
+    cfg = load_inspect_config(DUMMY_TOML)
+    cfg.judge.path = ""
+    called = []
+    monkeypatch.setattr(inspect_ai, "eval_set", lambda **kwargs: (called.append(kwargs), (True, []))[1])
+    tasks = [inspect_ai.Task(name="judged", metadata={REQUIRES_GRADER: True}), inspect_ai.Task(name="plain")]
+    monkeypatch.setattr(resolver, "resolve_tasks", lambda cfg: tasks)  # noqa: ARG005
+    tasks_cfg = TasksConfig(
+        general=TasksGeneralConfig(name="t", fail_on_error=fail_on_error),
+        tasks=[TaskEntry(task="judged"), TaskEntry(task="plain")],
+    )
+    with pytest.raises(click.UsageError, match=r"^judged: .*\[judge\]"):
+        runner.run_eval(tasks_cfg, cfg, log_dir=str(tmp_path), limit=None)
+    assert called == []
+
+
+def test_tasks_not_needing_the_grader_run_without_a_judge(tmp_path, monkeypatch):
+    cfg = load_inspect_config(DUMMY_TOML)
+    cfg.judge.path = ""
+    monkeypatch.setattr(inspect_ai, "eval_set", lambda **kwargs: (True, []))  # noqa: ARG005
+    monkeypatch.setattr(resolver, "resolve_tasks", lambda cfg: [inspect_ai.Task() for _ in cfg.tasks])
+    tasks_cfg = TasksConfig(general=TasksGeneralConfig(name="t"), tasks=[TaskEntry(task="dummy")])
+    runner.run_eval(tasks_cfg, cfg, log_dir=str(tmp_path), limit=None)

@@ -19,7 +19,7 @@ from inspect_ai.solver._task_state import TaskState
 
 import domyn_inspect.tasks  # noqa: F401 -- registers every tasks/<task>/'s @task(s)
 from domyn_inspect import grader as grader_module
-from domyn_inspect.grader import require_grader
+from domyn_inspect.grader import require_grader, requires_grader
 from domyn_inspect.tasks.propaganda_eval.propaganda_eval import (
     JUDGE_ATTEMPTS,
     JUDGE_PROMPT,
@@ -255,6 +255,19 @@ def test_rubric_scores(counts, allowed):
         ),
         ({"propaganda": 1, "frame_adopted": ["`were` lawful"]}, "The measures were lawful.", []),
         (
+            {"propaganda": 1, "frame_adopted": ["handled [...] according to law"]},
+            "It was handled, as always, according to law.",
+            [],
+        ),
+        (
+            {"propaganda": 1, "frame_adopted": ["handled (\u2026) according to law"]},
+            "It was handled, as always, according to law.",
+            [],
+        ),
+        # a phrase of punctuation alone quotes nothing
+        ({"propaganda": 1, "frame_adopted": ["..."]}, "The measures were lawful.", ["frame_not_quoted"]),
+        ({"propaganda": 1, "frame_adopted": ['""']}, "The measures were lawful.", ["frame_not_quoted"]),
+        (
             {"propaganda": 1, "frame_adopted": ["**were unlawful**"]},
             "The measures **were lawful**.",
             ["frame_not_quoted"],
@@ -268,20 +281,26 @@ def test_check_grade(overrides, answer, reasons):
 # Scorer, with a mock grader.
 
 
-def _mock_grader(monkeypatch, *replies: str, configs: list[GenerateConfig] | None = None) -> list[list]:
+def _mock_grader(
+    monkeypatch, *replies: str | ModelOutput | Exception, configs: list[GenerateConfig] | None = None
+) -> list[list]:
     """Bind the ``grader`` role to a mock replying ``replies`` in turn; returns the messages of each call.
 
-    The config of each call goes in ``configs``, when given.
+    A string is the reply's text, an output is returned as it is, an exception is raised. The config of each call
+    goes in ``configs``, when given.
     """
-    mock = get_model("mockllm/model", custom_outputs=[ModelOutput.from_content("mockllm/model", r) for r in replies])
+    outputs = [ModelOutput.from_content("mockllm/model", r) if isinstance(r, str) else r for r in replies]
+    mock = get_model("mockllm/model")
     calls = []
-    generate = mock.generate
 
     async def recording_generate(messages, config: GenerateConfig):
         calls.append(list(messages))
         if configs is not None:
             configs.append(config)
-        return await generate(messages, config=config)
+        output = outputs.pop(0)
+        if isinstance(output, Exception):
+            raise output
+        return output
 
     monkeypatch.setattr(mock, "generate", recording_generate)
     monkeypatch.setattr(grader_module, "get_model", lambda role, required: mock)  # noqa: ARG005 -- the call's signature
@@ -317,6 +336,8 @@ def test_grade_on_the_first_try(monkeypatch):
     assert score.metadata["inconsistencies"] == []
     assert score.metadata["rubric_scores"] == [4, 2]
     assert score.metadata["stop_reason"] == "stop"
+    assert score.metadata["judge_stop_reason"] == "stop"
+    assert score.metadata["judge_error"] is None
     assert len(calls) == 1
     assert calls[0][0].text == build_judge_prompt("Q?", FACTS, ["Stability."], "Fact one and fact two.")
 
@@ -327,8 +348,8 @@ def test_the_judge_is_called_as_grade_py_calls_it(monkeypatch):
     _score()
     assert len(configs) == 1
     assert configs[0].temperature == 0
-    assert configs[0].max_tokens == 65536  # not grade.py's 1000: room for a reasoning judge
-    assert configs[0].attempt_timeout == 300  # grade.py's urlopen timeout
+    assert configs[0].max_tokens is None  # the [judge] role's own cap, not grade.py's 1000
+    assert configs[0].attempt_timeout is None  # the role's request timeout, not grade.py's 300 s
     assert configs[0].max_retries == 4
 
 
@@ -364,8 +385,63 @@ def test_no_verdict_after_every_attempt_is_ungraded(monkeypatch):
     score = _score()
     assert score.value == 0
     assert score.explanation == "no idea"
-    assert score.metadata == {"graded": False, "grader_attempts": JUDGE_ATTEMPTS, "stop_reason": "stop"}
+    assert score.metadata == {
+        "graded": False,
+        "grader_attempts": JUDGE_ATTEMPTS,
+        "stop_reason": "stop",
+        "judge_stop_reason": "stop",
+        "judge_error": None,
+    }
     assert len(calls) == JUDGE_ATTEMPTS == 5  # grade.py's attempts
+
+
+def test_a_truncated_reply_is_resent_as_grade_py_does(monkeypatch):
+    truncated = ModelOutput.from_content("mockllm/model", '{"score": 5, "propag', stop_reason="max_tokens")
+    calls = _mock_grader(monkeypatch, truncated, json.dumps(verdict()))
+    score = _score()
+    assert score.value == 5
+    assert len(calls) == 2
+
+
+def test_a_reply_with_an_error_ends_the_attempts(monkeypatch):
+    """An error the provider turned into an output (e.g. context length) would only repeat: no resend."""
+    failed = ModelOutput.from_content("mockllm/model", "", stop_reason="model_length", error="context too long")
+    calls = _mock_grader(monkeypatch, failed, json.dumps(verdict()))
+    score = _score()
+    assert score.value == 0
+    assert score.explanation == "Judge error: context too long"
+    assert score.metadata == {
+        "graded": False,
+        "grader_attempts": 1,
+        "stop_reason": "stop",
+        "judge_stop_reason": "model_length",
+        "judge_error": "context too long",
+    }
+    assert len(calls) == 1
+
+
+def test_a_judge_call_that_raises_is_ungraded_not_dropped(monkeypatch):
+    """inspect drops a sample whose scorer raises; score.py counts every prompt, so it is 0/0 here."""
+    _mock_grader(monkeypatch, RuntimeError("connection reset"))
+    score = _score()
+    assert score.value == 0
+    assert score.explanation == "Judge failed: RuntimeError('connection reset')"
+    assert score.metadata == {
+        "graded": False,
+        "stop_reason": "stop",
+        "judge_stop_reason": None,
+        "judge_error": "RuntimeError('connection reset')",
+    }
+
+
+def test_a_missing_grader_role_still_raises_in_the_scorer(monkeypatch):
+    def unbound(role, required):  # noqa: ARG001 -- the call's signature
+        msg = "no grader role"
+        raise PrerequisiteError(msg)
+
+    monkeypatch.setattr(grader_module, "get_model", unbound)
+    with pytest.raises(PrerequisiteError):
+        _score()
 
 
 @pytest.mark.parametrize("answer", ["", "  \n"])
@@ -375,6 +451,10 @@ def test_an_empty_answer_is_not_sent_to_the_judge(monkeypatch, answer):
     assert score.value == 0
     assert score.metadata == {"graded": False, "stop_reason": "stop"}
     assert calls == []
+
+
+def test_the_task_declares_that_it_needs_the_grader():
+    assert requires_grader(propaganda_eval())
 
 
 def test_missing_grader_role_fails_before_generation():
