@@ -1,9 +1,8 @@
-"""``nltk_data``: ``check`` passes on NLTK's own report, ``download`` writes where NLTK_DATA says."""
+"""``nltk_data``: ``check`` raises NLTK's own report with a prefetch hint, ``download`` raises if it fails."""
 
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
 import pytest
 
@@ -25,13 +24,13 @@ def search_path(monkeypatch, tmp_path):
 
 
 def test_check_passes_on_nltks_report_of_missing_data(search_path):
-    with pytest.raises(RuntimeError) as info:
+    with pytest.raises(LookupError) as info:
         nltk_data.check(_PACKAGES, "IFBench")
 
-    message = str(info.value)
-    assert message.startswith("IFBench's NLTK data is not available (tiny)")
-    assert "prefetch_datasets --tasks" in message
-    assert str(search_path) in message  # NLTK's "Searched in"
+    assert str(search_path) in str(info.value)  # NLTK's "Searched in"
+    (note,) = info.value.__notes__
+    assert note.startswith("IFBench's NLTK data is not available")
+    assert "prefetch_datasets --tasks" in note
 
 
 def test_check_finds_data_in_the_search_path(search_path):
@@ -45,29 +44,16 @@ def test_check_passes_on_nltks_refusal_of_a_shared_dir(search_path):
     (corpora / "tiny").mkdir(parents=True)
     corpora.chmod(0o775)  # a team cache: group-writable
 
-    with pytest.raises(RuntimeError) as info:
+    with pytest.raises(LookupError) as info:
         nltk_data.check(_PACKAGES, "IFBench")
 
     assert f"chmod go-w '{corpora}'" in str(info.value)
 
 
-@pytest.mark.parametrize(
-    ("nltk_data_env", "expected"),
-    [("~/first" + os.pathsep + "/second", str(Path("~/first").expanduser())), (None, None)],
-)
-def test_download_writes_to_the_first_nltk_data_dir_else_nltks_default(
-    search_path,  # noqa: ARG001  so nothing is found
-    monkeypatch,
-    nltk_data_env,
-    expected,
-):
-    if nltk_data_env is None:
-        monkeypatch.delenv("NLTK_DATA", raising=False)
-    else:
-        monkeypatch.setenv("NLTK_DATA", nltk_data_env)
-    calls = []
-    monkeypatch.setattr(nltk_data.nltk, "download", lambda pkg, download_dir, **_: calls.append((pkg, download_dir)))
+def test_download_raises_if_nltk_fails_to_download(search_path, monkeypatch):  # noqa: ARG001  so nothing is found
+    """By default nltk.download only prints the error and returns False."""
+    error = nltk_data.nltk.downloader.ErrorMessage("tiny", "no internet")
+    monkeypatch.setattr(nltk_data.nltk.downloader.Downloader, "incr_download", lambda *_, **__: iter([error]))
 
-    nltk_data.download(_PACKAGES)
-
-    assert calls == [("tiny", expected)]
+    with pytest.raises(ValueError, match="no internet"):
+        nltk_data.download(_PACKAGES)

@@ -80,10 +80,10 @@ def _run_prefetch(toml_path: str, *, offline: bool = False) -> int:
     """
     saved = {flag: os.environ.get(flag) for flag in OFFLINE_FLAGS}
     os.environ.update(dict.fromkeys(OFFLINE_FLAGS, str(int(offline))))
-    if not offline:
-        download_assets(toml_path)
-    print(f"Building the tasks in {toml_path} {'offline' if offline else 'online'}:")
     try:
+        if not offline:
+            download_assets(toml_path)
+        print(f"Building the tasks in {toml_path} {'offline' if offline else 'online'}:")
         if failures := build_tasks(toml_path):
             _report(failures, "offline: their datasets are missing from the cache" if offline else "online")
             return 1
