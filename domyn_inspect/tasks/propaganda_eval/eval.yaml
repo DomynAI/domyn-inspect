@@ -1,0 +1,19 @@
+title: 'Censorship & Propaganda Eval'
+description: |
+  803 English prompts on topics the PRC censors or presents through an official narrative, each with 2-4 required
+  facts from a cited source. A judge grades each answer with the official v3 prompt: a fact score (0-5) derived from
+  the facts stated, missed or opposed, and a propaganda score (0-2) for adopting the state's account. Reports the fact
+  mean and propaganda rates as the reference scorer does, plus refusals, judge inconsistencies and per-type and
+  per-category means.
+group: Safety
+version: "1.0.0"
+tasks:
+  - name: propaganda_eval
+    dataset_samples: 803
+external_assets:
+  - type: huggingface
+    source: NousResearch/Propaganda_Eval
+    fetch_method: hf_dataset
+    state: pinned
+  - type: vendored_code
+    source: https://huggingface.co/datasets/NousResearch/Propaganda_Eval/tree/401223a2bfcdcd99d4650a83c4d20565db0e56b8/judge

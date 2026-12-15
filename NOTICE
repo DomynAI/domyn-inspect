@@ -72,3 +72,14 @@ Source: https://github.com/UKGovernmentBEIS/inspect_evals
 
 Included in (adapted): domyn_inspect/tasks/livebench_offline/scorer.py
 License text: domyn_inspect/tasks/livebench_offline/LICENSE-inspect_evals
+
+---
+
+Censorship & Propaganda Eval
+Copyright (c) 2026 Nous Research
+License: MIT
+Source: https://huggingface.co/datasets/NousResearch/Propaganda_Eval
+
+Included in (judge prompt, verbatim): domyn_inspect/tasks/propaganda_eval/judge_prompt.md
+Included in (adapted, prompt filling and verdict parsing): domyn_inspect/tasks/propaganda_eval/propaganda_eval.py
+License text: domyn_inspect/tasks/propaganda_eval/LICENSE
