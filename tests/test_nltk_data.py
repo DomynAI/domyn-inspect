@@ -1,69 +1,73 @@
-"""``nltk_data.check`` tells data NLTK refuses to read from data that was never downloaded."""
+"""``nltk_data``: ``check`` passes on NLTK's own report, ``download`` writes where NLTK_DATA says."""
 
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
 from domyn_inspect.prefetch import nltk_data
 
-# Found nowhere, so check always gets past NLTK's lookup to its own diagnosis
-_PACKAGES = {"no_such_package": "corpora/no_such_package"}
+_PACKAGES = {"tiny": "corpora/tiny"}
 
-# NLTK's own warning on each directory it refuses, which these tests set up on purpose
+# NLTK's own warning on each directory it refuses, which a test sets up on purpose
 pytestmark = pytest.mark.filterwarnings("ignore:NLTK will not read data from:RuntimeWarning")
 
-posix_only = pytest.mark.skipif(os.name != "posix", reason="NLTK refuses shared directories on POSIX only")
 
-
-@pytest.fixture(autouse=True)
-def _own_search_path(monkeypatch):
-    """check() adds its data dir to NLTK's search path: keep these refused tmp dirs off the other tests' path."""
-    monkeypatch.setattr(nltk_data.nltk.data, "path", list(nltk_data.nltk.data.path))
-
-
-@posix_only
-def test_check_names_a_data_dir_others_can_write_to(tmp_path):
+@pytest.fixture
+def search_path(monkeypatch, tmp_path):
+    """NLTK searching only a private, empty ``tmp_path / "nltk_data"``, returned."""
     data_dir = tmp_path / "nltk_data"
-    (data_dir / "corpora").mkdir(parents=True)
-    data_dir.chmod(0o775)  # a team cache: group-writable
+    data_dir.mkdir(mode=0o755)
+    monkeypatch.setattr(nltk_data.nltk.data, "path", [str(data_dir)])
+    return data_dir
 
-    with pytest.raises(RuntimeError, match="cannot be read") as info:
-        nltk_data.check(data_dir, _PACKAGES, "IFBench")
+
+def test_check_passes_on_nltks_report_of_missing_data(search_path):
+    with pytest.raises(RuntimeError) as info:
+        nltk_data.check(_PACKAGES, "IFBench")
 
     message = str(info.value)
-    assert f"chmod -R go-w {data_dir.resolve()}" in message
-    assert "INSPECT_EVALS_CACHE_DIR" in message
-    assert "missing" not in message
+    assert message.startswith("IFBench's NLTK data is not available (tiny)")
+    assert "prefetch_datasets --tasks" in message
+    assert str(search_path) in message  # NLTK's "Searched in"
 
 
-@posix_only
-def test_check_names_a_shared_dir_below_the_data_dir(tmp_path):
-    data_dir = tmp_path / "nltk_data"
-    corpora = data_dir / "corpora"
-    corpora.mkdir(parents=True)
-    data_dir.chmod(0o755)
-    corpora.chmod(0o777)
-
-    with pytest.raises(RuntimeError, match=f"NLTK refuses {corpora.resolve()}"):
-        nltk_data.check(data_dir, _PACKAGES, "IFBench")
+def test_check_finds_data_in_the_search_path(search_path):
+    (search_path / "corpora" / "tiny").mkdir(parents=True)
+    nltk_data.check(_PACKAGES, "IFBench")
 
 
-def test_check_reports_private_data_as_missing(tmp_path):
-    data_dir = tmp_path / "nltk_data"
-    data_dir.mkdir()
-    data_dir.chmod(0o755)
+@pytest.mark.skipif(os.name != "posix", reason="NLTK refuses shared directories on POSIX only")
+def test_check_passes_on_nltks_refusal_of_a_shared_dir(search_path):
+    corpora = search_path / "corpora"
+    (corpora / "tiny").mkdir(parents=True)
+    corpora.chmod(0o775)  # a team cache: group-writable
 
-    with pytest.raises(RuntimeError, match=r"IFBench's NLTK data is missing \(no_such_package\)"):
-        nltk_data.check(data_dir, _PACKAGES, "IFBench")
+    with pytest.raises(RuntimeError) as info:
+        nltk_data.check(_PACKAGES, "IFBench")
+
+    assert f"chmod go-w '{corpora}'" in str(info.value)
 
 
-def test_check_reports_missing_data_when_nltk_does_not_refuse_shared_dirs(tmp_path, monkeypatch):
-    monkeypatch.setattr(nltk_data, "_refuses_shared_dirs", lambda: False)
-    data_dir = tmp_path / "nltk_data"
-    data_dir.mkdir()
-    data_dir.chmod(0o777)
+@pytest.mark.parametrize(
+    ("nltk_data_env", "expected"),
+    [("~/first" + os.pathsep + "/second", str(Path("~/first").expanduser())), (None, None)],
+)
+def test_download_writes_to_the_first_nltk_data_dir_else_nltks_default(
+    search_path,  # noqa: ARG001  so nothing is found
+    monkeypatch,
+    nltk_data_env,
+    expected,
+):
+    if nltk_data_env is None:
+        monkeypatch.delenv("NLTK_DATA", raising=False)
+    else:
+        monkeypatch.setenv("NLTK_DATA", nltk_data_env)
+    calls = []
+    monkeypatch.setattr(nltk_data.nltk, "download", lambda pkg, download_dir, **_: calls.append((pkg, download_dir)))
 
-    with pytest.raises(RuntimeError, match="is missing"):
-        nltk_data.check(data_dir, _PACKAGES, "IFBench")
+    nltk_data.download(_PACKAGES)
+
+    assert calls == [("tiny", expected)]

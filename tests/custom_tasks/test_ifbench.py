@@ -154,6 +154,6 @@ def test_download_fetches_only_the_missing_nltk_data(fake_nltk):
     present, downloads = fake_nltk
     present.update({"tokenizers/punkt", "tokenizers/punkt_tab", "corpora/stopwords"})
     ifbench_module = importlib.import_module("domyn_inspect.tasks.ifbench.ifbench")
-    nltk_data.download(ifbench_module.NLTK_DATA_DIR, ifbench_module.NLTK_PACKAGES)
+    nltk_data.download(ifbench_module.NLTK_PACKAGES)
     assert downloads == ["averaged_perceptron_tagger_eng"]
     ifbench_module.check_nltk_resources()

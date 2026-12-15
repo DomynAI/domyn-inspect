@@ -19,9 +19,9 @@ def anyio_backend() -> str:
 
 @pytest.fixture(scope="session", autouse=True)
 def _nltk_resources() -> None:
-    """Download the NLTK data the IFBench and LiveBench scorers check for, as the prefetch does (no-op if cached).
+    """Download the NLTK data the IFBench and LiveBench scorers check for, as the prefetch does (no-op if present).
 
-    The scorers never download it themselves, so on a fresh cache (e.g. CI) building them would raise.
+    The scorers never download it themselves, so on a fresh machine (e.g. CI) building them would raise.
     """
     import importlib
 
@@ -30,7 +30,7 @@ def _nltk_resources() -> None:
 
     for name in set(NLTK_ASSETS.values()):
         module = importlib.import_module(name)
-        nltk_data.download(module.NLTK_DATA_DIR, module.NLTK_PACKAGES)
+        nltk_data.download(module.NLTK_PACKAGES)
 
 
 @pytest.fixture
@@ -47,11 +47,11 @@ def fake_nltk(monkeypatch):
 
     real_missing = nltk_data.missing
 
-    def missing(data_dir, packages):
+    def missing(packages):
         resources.update(packages)
-        return real_missing(data_dir, packages)
+        return real_missing(packages)
 
-    def find(resource, paths=None):  # noqa: ARG001
+    def find(resource):
         if resource not in present:
             raise LookupError(resource)
 

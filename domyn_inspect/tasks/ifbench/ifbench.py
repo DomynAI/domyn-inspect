@@ -7,9 +7,9 @@ https://github.com/allenai/IFBench — 300 prompts, each with one or more of 58 
 rule-based checkers. The checkers are upstream's ``ifbench`` package, installed from git at commit 1c40f0c (see
 ``pyproject.toml``); ``ifbench_lib/evaluation_lib.py`` is upstream's strict/loose scoring (see
 ``ifbench_lib/README.md``). The checkers need NLTK data, which
-``python -m domyn_inspect.prefetch.prefetch_datasets --tasks`` downloads into ``NLTK_DATA_DIR`` beforehand. Building
-the scorer only puts that directory on ``nltk.data.path`` and raises if anything is missing; it never downloads, since
-``nltk.download`` fails silently on an offline node.
+``python -m domyn_inspect.prefetch.prefetch_datasets --tasks`` downloads beforehand (see ``prefetch/nltk_data.py``).
+Building the scorer only checks NLTK can find it and raises if not; it never downloads, since ``nltk.download`` fails
+silently on an offline node.
 
 Reports upstream's four numbers (prompt/instruction level, strict/loose), through IFEval's ``if_metric`` since the
 per-sample score has IFEval's shape. The dataset is HF ``allenai/IFBench_test``. An errored or empty response counts
@@ -22,7 +22,6 @@ from inspect_ai import Epochs, Task, task
 from inspect_ai.dataset import Sample
 from inspect_ai.scorer import Score, Scorer, Target, mean, scorer, stderr
 from inspect_ai.solver import TaskState, generate
-from inspect_evals.constants import INSPECT_EVALS_CACHE_PATH
 from inspect_evals.ifeval.ifeval import if_metric
 from inspect_evals.utils.huggingface import hf_dataset
 
@@ -31,8 +30,7 @@ from domyn_inspect.prefetch import nltk_data
 DATASET_PATH = "allenai/IFBench_test"
 IFBENCH_DATASET_REVISION = "2e8a48de45ff3bf41242f927254ca81b59ca3ae2"
 
-# NLTK resources the checkers use; prefetched here because compute nodes might have no internet.
-NLTK_DATA_DIR = INSPECT_EVALS_CACHE_PATH / "ifbench" / "nltk_data"
+# NLTK resources the checkers use; prefetched because compute nodes might have no internet.
 NLTK_PACKAGES = {
     "punkt": "tokenizers/punkt",
     "punkt_tab": "tokenizers/punkt_tab",
@@ -106,8 +104,8 @@ def record_to_sample(record: dict[str, Any]) -> Sample:
 
 
 def check_nltk_resources() -> None:
-    """Make the checkers' NLTK data findable; raise if any is missing, without downloading."""
-    nltk_data.check(NLTK_DATA_DIR, NLTK_PACKAGES, "IFBench")
+    """Raise if NLTK can't find the checkers' data; never downloads."""
+    nltk_data.check(NLTK_PACKAGES, "IFBench")
 
 
 @scorer(metrics=[if_metric()])

@@ -20,20 +20,18 @@ from inspect_ai.scorer import (
     scorer,
 )
 from inspect_ai.solver import TaskState
-from inspect_evals.constants import INSPECT_EVALS_CACHE_PATH
 from inspect_evals.livebench.utils import grouped_mean
 
 from domyn_inspect.prefetch import nltk_data
 
-# Where upstream's ensure_nltk_resource puts the instruction-following checkers' NLTK data, and what it fetches
-NLTK_DATA_DIR = INSPECT_EVALS_CACHE_PATH / "livebench" / "nltk_data"
+# The instruction-following checkers' NLTK data, as upstream's ensure_nltk_resource fetches it
 NLTK_PACKAGES = {"punkt": "tokenizers/punkt", "punkt_tab": "tokenizers/punkt_tab"}
 
 
 @scorer(metrics=[grouped_mean("category", "livebench")])
 def decide_scorer() -> Scorer:  # noqa: C901  kept as upstream
     """Grade each sample with the LiveBench function for its task."""
-    nltk_data.check(NLTK_DATA_DIR, NLTK_PACKAGES, "LiveBench")
+    nltk_data.check(NLTK_PACKAGES, "LiveBench")
     from inspect_evals.livebench.instruction_following import (
         instruction_following_process_results,
     )

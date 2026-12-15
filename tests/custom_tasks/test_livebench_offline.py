@@ -264,6 +264,6 @@ def test_prefetch_download_satisfies_the_scorer_check(fake_nltk):
     from domyn_inspect.tasks.livebench_offline import scorer
 
     _, downloads = fake_nltk
-    nltk_data.download(scorer.NLTK_DATA_DIR, scorer.NLTK_PACKAGES)
+    nltk_data.download(scorer.NLTK_PACKAGES)
     assert downloads == ["punkt", "punkt_tab"]
     decide_scorer()
