@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Domyn
 # SPDX-License-Identifier: Apache-2.0
 
-"""The ``domyn/<model>`` provider: inspect's OpenAI-compatible API, plus three fixes.
+"""The ``domyn/<model>`` provider: inspect's OpenAI-compatible API, plus four fixes.
 
 1. ``handle_bad_request`` -- context-length 400s from vLLM.
 2. ``generate`` -- an explicit max_tokens is cut to what the prompt leaves of the window
@@ -9,6 +9,9 @@
    leaves no room is not sent: the sample stops as on vLLM's context-length rejection.
 3. ``generate`` -- with ``session_routing`` (a swarm-served model), each sample's requests
    carry one session ID, in ``X-Session-ID`` and ``session_params.session_id``.
+4. ``__init__`` -- ``strict_tools`` is off by default, unlike in inspect: with ``"strict": true``
+   vLLM constrains a tool call to the schema's required arguments, so the model cannot send
+   optional ones.
 """
 
 from __future__ import annotations
