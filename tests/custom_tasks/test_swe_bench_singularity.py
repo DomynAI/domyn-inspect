@@ -30,6 +30,8 @@ def test_dockerhub_config():
     env = config.env_map
     assert env["PATH"].startswith(f"{CONDA_ENV_DIR}/bin:")
     assert env["CONDA_PREFIX"] == CONDA_ENV_DIR
+    # A pager would hang the agent's shell on `git log` / `git diff`.
+    assert env["GIT_PAGER"] == env["PAGER"] == "cat"
 
     # Mode-bit-only differences (0777 files in some images) must not end up in the patch.
     assert "git -C /testbed config core.fileMode false" in config.setup

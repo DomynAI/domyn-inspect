@@ -6,10 +6,14 @@ so IFEval "scored" 0.07 and the run reported success.
 """
 
 import asyncio
+import json
 
+import httpx
 import pytest
 from inspect_ai.model import ChatMessageUser, GenerateConfig, ModelOutput, get_model
 from inspect_ai.model._providers.openai_compatible import OpenAICompatibleAPI
+from inspect_ai.tool import ToolInfo, ToolParams
+from inspect_ai.util import JSONSchema
 
 import domyn_inspect.token_budget
 from domyn_inspect.provider import (
@@ -234,3 +238,38 @@ def test_a_model_without_a_budget_sends_its_cap_as_is(monkeypatch):
     sent, tokenizer = _send(monkeypatch, 8192, prompt_tokens=WINDOW, budget=None)
     assert sent == "8192"
     assert tokenizer.calls == []
+
+
+# ── tool schemas ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("model_args", "strict"), [({}, False), ({"strict_tools": True}, True)])
+def test_tools_are_not_strict_unless_asked(model_args, strict):
+    """With ``"strict": true`` vLLM drops a call's optional arguments: SWE-bench's ``str_replace`` lost ``new_str``."""
+    requests = []
+
+    async def respond(request):
+        requests.append(json.loads(request.content))
+        message = {"role": "assistant", "content": "ok"}
+        choice = {"index": 0, "message": message, "finish_reason": "stop"}
+        return httpx.Response(
+            200, json={"id": "r", "object": "chat.completion", "created": 0, "model": "m", "choices": [choice]}
+        )
+
+    tool = ToolInfo(
+        name="text_editor",
+        description="Edit a file.",
+        parameters=ToolParams(
+            properties={"path": JSONSchema(type="string"), "new_str": JSONSchema(type="string")}, required=["path"]
+        ),
+    )
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            api = DomynOpenAIAPI("m", base_url="http://localhost:1/v1", http_client=client, max_retries=0, **model_args)
+            await api.generate([ChatMessageUser(content="edit")], [tool], "auto", GenerateConfig())
+
+    asyncio.run(run())
+    (function,) = (sent["function"] for sent in requests[0]["tools"])
+    assert function["strict"] is strict
+    assert set(function["parameters"]["properties"]) == {"path", "new_str"}

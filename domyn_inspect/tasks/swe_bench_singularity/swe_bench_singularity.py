@@ -92,6 +92,9 @@ def _swe_bench_sandbox_config_dockerhub(sif_dir: Path) -> Callable[[str, Sample]
                 ("PATH", f"{CONDA_ENV_DIR}/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:{DEFAULT_PATH}"),
                 ("CONDA_DEFAULT_ENV", CONDA_ENV),
                 ("CONDA_PREFIX", CONDA_ENV_DIR),
+                # No pager: `git log`/`git diff` would wait for a key press that the agent's shell never sends.
+                ("GIT_PAGER", "cat"),
+                ("PAGER", "cat"),
             ),
             # Some images ship every file as 0777 while git records 0644: ignore mode bits so the patch is content only.
             # The ext3 overlay's root makes "/" 0777 (owned by us): inspect_ai >= 0.3.277's text_editor refuses to keep
