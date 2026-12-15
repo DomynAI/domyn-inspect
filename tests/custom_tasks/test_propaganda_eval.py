@@ -12,6 +12,7 @@ from inspect_ai._eval.task.results import eval_results
 from inspect_ai._util.error import PrerequisiteError
 from inspect_ai._util.registry import registry_lookup
 from inspect_ai.model import ChatMessageUser, GenerateConfig, ModelName, ModelOutput, get_model
+from inspect_ai.model._model import ModelGenerateError
 from inspect_ai.scorer import Metric, SampleScore, Score, Target, Value
 from inspect_ai.scorer._metric import metric_scores
 from inspect_ai.solver import Generate
@@ -20,6 +21,7 @@ from inspect_ai.solver._task_state import TaskState
 import domyn_inspect.tasks  # noqa: F401 -- registers every tasks/<task>/'s @task(s)
 from domyn_inspect import grader as grader_module
 from domyn_inspect.grader import require_grader, requires_grader
+from domyn_inspect.provider import ContextBudgetError
 from domyn_inspect.tasks.propaganda_eval.propaganda_eval import (
     JUDGE_ATTEMPTS,
     JUDGE_PROMPT,
@@ -420,18 +422,43 @@ def test_a_reply_with_an_error_ends_the_attempts(monkeypatch):
     assert len(calls) == 1
 
 
-def test_a_judge_call_that_raises_is_ungraded_not_dropped(monkeypatch):
+def _generate_error(cause: Exception) -> ModelGenerateError:
+    """``cause`` wrapped as inspect's ``Model.generate`` wraps a provider error: the request in the message."""
+    request = json.dumps({"messages": [{"role": "user", "content": "THE JUDGE PROMPT"}]}, indent=2)
+    error = ModelGenerateError(f"\nRequest:\n{request}\n\n{cause!r}", provider_message=str(cause))
+    error.__cause__ = cause  # as `raise ... from cause`
+    return error
+
+
+def test_a_judge_call_that_raises_is_ungraded_not_dropped(monkeypatch, caplog):
     """inspect drops a sample whose scorer raises; score.py counts every prompt, so it is 0/0 here."""
-    _mock_grader(monkeypatch, RuntimeError("connection reset"))
+    _mock_grader(monkeypatch, _generate_error(ConnectionError("connection reset")))
     score = _score()
     assert score.value == 0
-    assert score.explanation == "Judge failed: RuntimeError('connection reset')"
+    # the provider's error alone: not the request inspect puts in the message
+    assert score.explanation == "Judge failed: ConnectionError: connection reset"
     assert score.metadata == {
         "graded": False,
         "stop_reason": "stop",
         "judge_stop_reason": None,
-        "judge_error": "RuntimeError('connection reset')",
+        "judge_error": "ConnectionError: connection reset",
     }
+    assert "THE JUDGE PROMPT" not in caplog.text
+    assert "sample 0013: judge failed, counted as 0/0: ConnectionError: connection reset" in caplog.text
+
+
+def test_an_error_with_no_message_keeps_its_type(monkeypatch):
+    _mock_grader(monkeypatch, TimeoutError())
+    assert _score().metadata["judge_error"] == "TimeoutError: "  # pyright: ignore[reportOptionalSubscript]
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_a_judge_cap_filling_its_context_window_still_raises(monkeypatch, wrapped):
+    """Every request would fail: the sample errors, so fail_on_error can stop the run, instead of a 0/0 run."""
+    error = ContextBudgetError("model.generation.context.max_tokens is too large")
+    _mock_grader(monkeypatch, _generate_error(error) if wrapped else error)
+    with pytest.raises(ModelGenerateError if wrapped else ContextBudgetError):
+        _score()
 
 
 def test_a_missing_grader_role_still_raises_in_the_scorer(monkeypatch):

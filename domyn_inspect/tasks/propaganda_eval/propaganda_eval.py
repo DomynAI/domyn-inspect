@@ -41,7 +41,9 @@ Differences from upstream:
   judge, at the same settings (the README asks to report the judge with the numbers);
 - a failed request is retried by inspect (4 retries, with backoff, on rate limits, server and connection errors), not
   within ``grade.py``'s 5 attempts; a judge call still failing is caught and the sample counts as 0/0, as
-  ``grade.py``'s unparsed rows do, with the error in its explanation and ``judge_error``. A reply that carries an
+  ``grade.py``'s unparsed rows do, with the provider's error in its explanation and ``judge_error`` and a warning in
+  the log. A judge whose cap fills its context window (``ContextBudgetError``) still errors the sample, as every
+  request would fail. A reply that carries an
   error (e.g. a context-length rejection) ends the attempts. ``grade.py`` also waits between attempts, which changes
   no grade;
 - the judge's token cap is the ``[judge]`` role's own (``[judge.generation.context] max_tokens``, 4096 by default),
@@ -56,6 +58,7 @@ Contamination: keep this dataset (``data/items.jsonl``) out of every training mi
 """
 
 import json
+import logging
 import re
 import unicodedata
 from collections.abc import Callable
@@ -71,7 +74,10 @@ from inspect_ai.solver import TaskState, generate
 from inspect_evals.utils.huggingface import hf_dataset
 
 from domyn_inspect.grader import REQUIRES_GRADER, grade, require_grader
+from domyn_inspect.provider import ContextBudgetError
 from domyn_inspect.scoring import _sample_errored
+
+logger = logging.getLogger(__name__)
 
 DATASET_PATH = "NousResearch/Propaganda_Eval"
 PROPAGANDA_EVAL_DATASET_REVISION = "401223a2bfcdcd99d4650a83c4d20565db0e56b8"
@@ -223,6 +229,16 @@ def check_grade(verdict: dict[str, Any], required_facts: list[str], answer: str)
         elif not all(_quoted(p, _normalized(answer)) for p in phrases):
             reasons.append("frame_not_quoted")
     return reasons
+
+
+def _judge_failure(ex: Exception) -> str:
+    """The provider's error behind a failed judge call, as ``Type: message``.
+
+    inspect raises a provider error wrapped in a ``ModelGenerateError`` whose message holds the whole request (the
+    judge prompt and the answer): only the provider error is kept. The type name stays, as some errors have no message.
+    """
+    cause = ex.__cause__ if isinstance(ex.__cause__, Exception) else ex
+    return f"{type(cause).__name__}: {cause}"
 
 
 def _ungraded(answer: str, explanation: str, **metadata: object) -> Score:
@@ -443,9 +459,14 @@ def propaganda_scorer(judge_max_tokens: int | None = None) -> Scorer:
             )
         except PrerequisiteError:  # no grader role bound: a setup error, not a grade
             raise
-        except Exception as ex:  # noqa: BLE001 -- inspect drops a sample whose scorer raises; score.py counts it 0/0
+        except Exception as ex:
+            # the judge's cap fills its context window, so every request fails: a setup error, as above
+            if isinstance(ex, ContextBudgetError) or isinstance(ex.__cause__, ContextBudgetError):
+                raise
+            error = _judge_failure(ex)
+            logger.warning("propaganda_eval sample %s: judge failed, counted as 0/0: %s", state.sample_id, error)
             return _ungraded(
-                answer, f"Judge failed: {ex!r}", stop_reason=stop_reason, judge_stop_reason=None, judge_error=repr(ex)
+                answer, f"Judge failed: {error}", stop_reason=stop_reason, judge_stop_reason=None, judge_error=error
             )
         judge = {"judge_stop_reason": output.stop_reason, "judge_error": output.error}
         if verdict is None:
