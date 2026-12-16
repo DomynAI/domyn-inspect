@@ -631,13 +631,20 @@ class TestSampleLifecycle:
             await SingularitySandboxEnvironment.sample_init("task", make_config(overlay_size_mb=2048), {})
 
     @pytest.mark.usefixtures("stub_sif")
-    async def test_failed_start_names_the_instance_and_image(self, fake_cli):
-        fake_cli([fail(stderr="could not create network namespace")])
+    async def test_failed_start_names_the_instance_image_and_cause(self, fake_cli):
+        fake_cli([fail(returncode=255, stderr="FATAL:   instance inspect-x already exists\n")])
         with pytest.raises(RuntimeError) as excinfo:
             await SingularitySandboxEnvironment.sample_init("task", make_config(), {})
         message = str(excinfo.value)
         assert "Failed to start" in message
         assert "/img/x.sif" in message
+        assert message.endswith("FATAL:   instance inspect-x already exists"), message
+
+    @pytest.mark.usefixtures("stub_sif")
+    async def test_failed_start_without_stderr_reports_the_exit_status(self, fake_cli):
+        fake_cli([fail(returncode=255, stderr="")])
+        with pytest.raises(RuntimeError, match="exit status 255"):
+            await SingularitySandboxEnvironment.sample_init("task", make_config(), {})
 
     @pytest.mark.usefixtures("stub_sif")
     async def test_concurrent_twins_get_distinct_instances(self, fake_cli, monkeypatch):

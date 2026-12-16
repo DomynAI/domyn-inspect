@@ -335,7 +335,8 @@ class SingularitySandboxEnvironment(SandboxEnvironment):
 
             result = await _run(args, timeout=_INSTANCE_START_TIMEOUT)
             if not result.success:
-                msg = f"Failed to start singularity instance {name!r} from {sif_path}"
+                reason = result.stderr.strip() or f"exit status {result.returncode}"
+                msg = f"Failed to start singularity instance {name!r} from {sif_path}: {reason}"
                 raise RuntimeError(msg)  # noqa: TRY301
             _running_instances.add(name)
 
