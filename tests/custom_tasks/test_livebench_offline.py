@@ -254,8 +254,9 @@ def test_unknown_task_fails_loudly():
 def test_missing_nltk_data_raises_without_downloading(fake_nltk):
     """Upstream downloads it while scoring, which fails quietly offline; the scorer only checks, prefetch downloads."""
     _, downloads = fake_nltk
-    with pytest.raises(RuntimeError, match=r"LiveBench.*punkt, punkt_tab"):
+    with pytest.raises(LookupError, match="tokenizers/punkt") as info:
         decide_scorer()
+    assert info.value.__notes__[0].startswith("LiveBench's NLTK data is not available")
     assert downloads == []
 
 
@@ -264,6 +265,6 @@ def test_prefetch_download_satisfies_the_scorer_check(fake_nltk):
     from domyn_inspect.tasks.livebench_offline import scorer
 
     _, downloads = fake_nltk
-    nltk_data.download(scorer.NLTK_DATA_DIR, scorer.NLTK_PACKAGES)
+    nltk_data.download(scorer.NLTK_PACKAGES)
     assert downloads == ["punkt", "punkt_tab"]
     decide_scorer()

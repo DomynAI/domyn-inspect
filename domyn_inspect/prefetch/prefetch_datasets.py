@@ -26,7 +26,7 @@ from domyn_inspect.config import load_tasks_config
 OFFLINE_FLAGS = ("HF_HUB_OFFLINE", "HF_DATASETS_OFFLINE")
 
 
-# Tasks whose scorers check for NLTK data, and the module defining its NLTK_DATA_DIR and NLTK_PACKAGES
+# Tasks whose scorers check for NLTK data, and the module defining their NLTK_PACKAGES
 NLTK_ASSETS = {
     "inspect_evals/ifbench": "domyn_inspect.tasks.ifbench.ifbench",
     "inspect_evals/ifbench_pass_k": "domyn_inspect.tasks.ifbench.ifbench",
@@ -41,7 +41,7 @@ def download_assets(toml_path: str) -> None:
     tasks = {entry.task for entry in load_tasks_config(toml_path).tasks}
     for name in {NLTK_ASSETS[t] for t in tasks if t in NLTK_ASSETS}:
         module = importlib.import_module(name)
-        nltk_data.download(module.NLTK_DATA_DIR, module.NLTK_PACKAGES)
+        nltk_data.download(module.NLTK_PACKAGES)
 
 
 def build_tasks(toml_path: str) -> list[tuple[str, str]]:
@@ -80,10 +80,10 @@ def _run_prefetch(toml_path: str, *, offline: bool = False) -> int:
     """
     saved = {flag: os.environ.get(flag) for flag in OFFLINE_FLAGS}
     os.environ.update(dict.fromkeys(OFFLINE_FLAGS, str(int(offline))))
-    if not offline:
-        download_assets(toml_path)
-    print(f"Building the tasks in {toml_path} {'offline' if offline else 'online'}:")
     try:
+        if not offline:
+            download_assets(toml_path)
+        print(f"Building the tasks in {toml_path} {'offline' if offline else 'online'}:")
         if failures := build_tasks(toml_path):
             _report(failures, "offline: their datasets are missing from the cache" if offline else "online")
             return 1

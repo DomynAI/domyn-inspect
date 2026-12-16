@@ -144,16 +144,17 @@ def test_pass_k_scores_prompt_level_pass_at_k(tmp_path):
 def test_missing_nltk_data_raises_without_downloading(fake_nltk):
     """nltk.download fails quietly offline, so the scorer only checks; the prefetch downloads."""
     present, downloads = fake_nltk
-    present.update({"tokenizers/punkt", "tokenizers/punkt_tab"})
-    with pytest.raises(RuntimeError, match=r"IFBench.*stopwords, averaged_perceptron_tagger_eng"):
+    present.update({"punkt", "punkt_tab"})
+    with pytest.raises(LookupError, match="corpora/stopwords") as info:
         instruction_following()
+    assert info.value.__notes__[0].startswith("IFBench's NLTK data is not available")
     assert downloads == []
 
 
 def test_download_fetches_only_the_missing_nltk_data(fake_nltk):
     present, downloads = fake_nltk
-    present.update({"tokenizers/punkt", "tokenizers/punkt_tab", "corpora/stopwords"})
+    present.update({"punkt", "punkt_tab", "stopwords"})
     ifbench_module = importlib.import_module("domyn_inspect.tasks.ifbench.ifbench")
-    nltk_data.download(ifbench_module.NLTK_DATA_DIR, ifbench_module.NLTK_PACKAGES)
+    nltk_data.download(ifbench_module.NLTK_PACKAGES)
     assert downloads == ["averaged_perceptron_tagger_eng"]
     ifbench_module.check_nltk_resources()
