@@ -33,7 +33,10 @@ nothing a sample writes reaches the image or another sample.
    see [Building an image from a `.def`](#building-an-image-from-a-def).
 2. **Writable areas (per sample).** A layer over `/` (`--writable-tmpfs`, or an ext3 overlay file of `overlay_size_mb`
    MB) and a work directory for `/tmp` and `/var/tmp` (`--workdir`), both in `$INSPECT_SINGULARITY_OVERLAY_DIR`; see
-   [Where writes go](#where-writes-go). Leftovers from a killed predecessor with the same name are removed first.
+   [Where writes go](#where-writes-go). Each sample attempt gets a fresh instance name, its sample id plus a random
+   suffix, so samples that share a task name, sample id and epoch (task-arg variants of one `@task` in one
+   `eval_set`) never share an instance. If the name's work directory already exists, the sample fails rather than
+   delete files that a live instance may be using.
 3. **Copy-out.** Each `copy_out` path is copied out of the image into the work directory and bind-mounted back over
    itself, so the host user can write it even when the image was built for root.
 4. **Start.** `singularity instance start --containall --workdir <work> (--overlay <img> | --writable-tmpfs)

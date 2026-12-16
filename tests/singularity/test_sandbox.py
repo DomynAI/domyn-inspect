@@ -640,6 +640,50 @@ class TestSampleLifecycle:
         assert "/img/x.sif" in message
 
     @pytest.mark.usefixtures("stub_sif")
+    async def test_concurrent_twins_get_distinct_instances(self, fake_cli, monkeypatch):
+        """Two task-arg variants of one @task in one eval_set: same task name, sample id and epoch, live at once."""
+        twin = SimpleNamespace(id="attempt", sample=SimpleNamespace(id="sample_0"), epoch=1)
+        monkeypatch.setattr(env_mod, "sample_active", lambda: twin)
+        fake = fake_cli()
+        cfg = make_config()
+        first = await SingularitySandboxEnvironment.sample_init("twin", cfg, {})
+        second = await SingularitySandboxEnvironment.sample_init("twin", cfg, {})
+
+        names = [fake.argv(0)[-1], fake.argv(1)[-1]]
+        assert names[0] != names[1]
+        assert all("sample_0" in name for name in names)
+        workdirs = [Path(argv[argv.index("--workdir") + 1]) for argv in fake.calls]
+        assert workdirs[0] != workdirs[1]
+
+        await SingularitySandboxEnvironment.sample_cleanup("twin", cfg, first, interrupted=False)
+        assert fake.stopped_instances() == names[:1]
+        assert workdirs[1].is_dir(), "cleaning up one twin must not touch the other's files"
+        await SingularitySandboxEnvironment.sample_cleanup("twin", cfg, second, interrupted=False)
+
+    @pytest.mark.usefixtures("stub_sif")
+    async def test_a_name_in_use_is_refused_and_its_files_kept(self, fake_cli, monkeypatch):
+        """Should a name ever repeat, the second sample must fail before it deletes the live instance's workdir and
+        overlay, or asks singularity for the name."""
+        monkeypatch.setattr(env_mod, "_instance_name", lambda _sample_id: "inspect-taken")
+
+        def create_overlay_file(argv):
+            if argv[:2] == ["overlay", "create"]:
+                Path(argv[-1]).write_text("ext3")
+
+        fake = fake_cli(side_effect=create_overlay_file)
+        cfg = make_config(overlay_size_mb=512)
+        envs = await SingularitySandboxEnvironment.sample_init("task", cfg, {})
+        live = envs["default"].as_type(SingularitySandboxEnvironment)
+        calls_before = len(fake.calls)
+
+        with pytest.raises(RuntimeError, match="'inspect-taken' is already in use"):
+            await SingularitySandboxEnvironment.sample_init("task", cfg, {})
+        assert len(fake.calls) == calls_before, "no singularity call may be made for a name in use"
+        assert env_mod._workdir("inspect-taken").is_dir()
+        assert live._overlay is not None
+        assert live._overlay.exists()
+
+    @pytest.mark.usefixtures("stub_sif")
     async def test_setup_commands_run_under_sh(self, fake_cli):
         """A minimal image (alpine) ships no bash; using it made every setup fail
         with 'FATAL: "bash": executable file not found in $PATH'."""
@@ -762,27 +806,19 @@ class TestCleanup:
 # ── instance naming ───────────────────────────────────────────────────────
 class TestInstanceNames:
     def test_readable_and_prefixed(self):
-        name = env_mod._instance_name("task", "astropy__astropy-12907", 1)
+        name = env_mod._instance_name("astropy__astropy-12907")
         assert name.startswith(env_mod.INSTANCE_PREFIX)
         assert "astropy__astropy-12907" in name
 
-    @pytest.mark.parametrize(
-        ("a", "b"),
-        [
-            (("t", "s", 1), ("t", "s", 2)),
-            (("t", "s1", 1), ("t", "s2", 1)),
-            (("t1", "s", 1), ("t2", "s", 1)),
-        ],
-    )
-    def test_distinct_inputs_give_distinct_names(self, a, b):
-        assert env_mod._instance_name(*a) != env_mod._instance_name(*b)
-
-    def test_same_inputs_are_stable_within_a_process(self):
-        assert env_mod._instance_name("t", "s", 1) == env_mod._instance_name("t", "s", 1)
+    def test_each_call_gives_a_fresh_name(self):
+        """Task name, sample id and epoch repeat between samples running at once in one process (two task-arg
+        variants of one @task in the same eval_set), so they cannot make the name unique."""
+        names = {env_mod._instance_name("sample_0") for _ in range(100)}
+        assert len(names) == 100
 
     @pytest.mark.parametrize("sample_id", ["id/with spaces&chars", "a" * 200, "", None, 42])
     def test_names_are_always_filesystem_safe(self, sample_id):
-        name = env_mod._instance_name("t", sample_id, 0)
+        name = env_mod._instance_name(sample_id)
         assert name.startswith(env_mod.INSTANCE_PREFIX)
         assert all(c.isalnum() or c in "_.-" for c in name), name
 

@@ -16,7 +16,6 @@ from __future__ import annotations
 import base64
 import contextlib
 import errno
-import hashlib
 import json
 import logging
 import math
@@ -83,11 +82,31 @@ async def _run(args: list[str], **kwargs: Any) -> ExecResult[str]:  # noqa: ANN4
     return await subprocess([SINGULARITY_COMMAND, *args], **kwargs)
 
 
-def _instance_name(task_name: str, sample_id: object, epoch: object) -> str:
-    """A per-sample instance name that is readable, unique, and sweepable."""
-    digest = hashlib.sha256(f"{task_name}|{sample_id}|{epoch}|{os.getpid()}".encode()).hexdigest()[:10]
+def _instance_name(sample_id: object) -> str:
+    """A fresh instance name for one sample attempt: readable, unique, and sweepable.
+
+    The suffix is random rather than derived from task name, sample id and epoch: those repeat between samples that
+    run at the same time in one process, e.g. two task-arg variants of one @task (such as cruxeval mode=output and
+    mode=input) or one task against several models in the same eval_set.
+    """
+    suffix = uuid.uuid4().hex[:10]
     readable = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{sample_id}")[:48].strip("-")
-    return f"{INSTANCE_PREFIX}{readable}-{digest}" if readable else f"{INSTANCE_PREFIX}{digest}"
+    return f"{INSTANCE_PREFIX}{readable}-{suffix}" if readable else f"{INSTANCE_PREFIX}{suffix}"
+
+
+def _claim_workdir(name: str) -> Path:
+    """Create the workdir of instance *name*, failing if it exists.
+
+    The workdir exists for the whole life of an instance, so creating it exclusively claims the name. An existing one
+    may belong to a live instance: raise rather than delete it.
+    """
+    workdir = _workdir(name)
+    try:
+        workdir.mkdir()
+    except FileExistsError:
+        msg = f"Singularity instance name {name!r} is already in use (workdir {workdir} exists)"
+        raise RuntimeError(msg) from None
+    return workdir
 
 
 def _overlay_dir() -> Path:
@@ -119,7 +138,7 @@ async def _create_overlay(name: str, size_mb: int | None) -> Path | None:
     if size_mb is None:
         return None
     path = _overlay_dir() / f"{name}.img"
-    path.unlink(missing_ok=True)  # a leftover from a killed predecessor
+    path.unlink(missing_ok=True)  # a leftover: no live instance has the name, as sample_init claimed it
     result = await _run(["overlay", "create", "--size", str(size_mb), str(path)], timeout=300)
     if not result.success:
         path.unlink(missing_ok=True)
@@ -300,15 +319,10 @@ class SingularitySandboxEnvironment(SandboxEnvironment):
         sif_path = await cls._resolve_sif(cfg)
 
         active = sample_active()
-        name = _instance_name(
-            task_name,
-            active.sample.id if active is not None else None,
-            active.epoch if active is not None else None,
-        )
+        name = _instance_name(active.sample.id if active is not None else None)
 
-        workdir = _workdir(name)
-        shutil.rmtree(workdir, ignore_errors=True)  # a leftover from a killed predecessor
-        workdir.mkdir(parents=True)
+        # Outside the try below: if the claim fails, the files are not ours to remove.
+        workdir = _claim_workdir(name)
         overlay = None
         try:
             overlay = await _create_overlay(name, cfg.overlay_size_mb)

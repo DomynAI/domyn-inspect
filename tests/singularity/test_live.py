@@ -19,6 +19,12 @@ from pathlib import Path
 
 import anyio
 import pytest
+from inspect_ai import Task, task
+from inspect_ai import eval as inspect_eval
+from inspect_ai.dataset import Sample
+from inspect_ai.scorer import includes
+from inspect_ai.solver import Generate, TaskState, solver
+from inspect_ai.util import sandbox as sample_sandbox
 
 from domyn_inspect.sandboxes.singularity import SingularitySandboxConfig, SingularitySandboxEnvironment
 
@@ -134,3 +140,61 @@ async def test_memory_limit_fails_the_runaway_not_the_sandbox(sandbox, monkeypat
     assert "MemoryError" in over.stderr, over.stderr
     under = await sandbox.exec(["sh", "-c", alloc.format(256)], timeout=60)
     assert under.success, under.stderr
+
+
+async def test_concurrent_sandboxes_of_one_sample_are_distinct_and_isolated():
+    """Same task name, no active sample: what used to give both sandboxes one instance name."""
+    cfg = SingularitySandboxConfig(sif=SIF)
+    envs: list[dict] = [{}, {}]
+
+    async def start(index: int) -> None:
+        envs[index] = await SingularitySandboxEnvironment.sample_init("live-check", cfg, {})
+
+    try:
+        async with anyio.create_task_group() as group:
+            group.start_soon(start, 0)
+            group.start_soon(start, 1)
+        first, second = (e["default"].as_type(SingularitySandboxEnvironment) for e in envs)
+        assert first._name != second._name
+        await first.write_file("/tmp/marker", "first")
+        assert not (await second.exec(["test", "-e", "/tmp/marker"])).success, "the two sandboxes share a container"
+    finally:
+        for environments in envs:
+            if environments:
+                await SingularitySandboxEnvironment.sample_cleanup("live-check", cfg, environments, interrupted=False)
+
+
+def test_task_arg_variants_of_one_task_run_concurrently(tmp_path):
+    """Two task-arg variants of one @task (such as cruxeval mode=output and mode=input) in one eval: same task name,
+    same sample ids, same epochs, run at the same time. Every sample must get its own sandbox."""
+
+    @solver
+    def sleep_in_sandbox():
+        async def solve(state: TaskState, generate: Generate) -> TaskState:  # noqa: ARG001
+            result = await sample_sandbox().exec(["sh", "-c", "sleep 3; echo ok"])
+            state.output.completion = result.stdout
+            return state
+
+        return solve
+
+    @task
+    def twin(mode: str) -> Task:  # noqa: ARG001
+        return Task(
+            dataset=[Sample(id=f"sample_{i}", input="x", target="ok") for i in range(4)],
+            solver=sleep_in_sandbox(),
+            scorer=includes(),
+            sandbox=("singularity", SingularitySandboxConfig(sif=SIF)),
+        )
+
+    logs = inspect_eval(
+        [twin(mode="output"), twin(mode="input")],
+        model="mockllm/model",
+        log_dir=str(tmp_path / "logs"),
+        max_tasks=2,
+        max_sandboxes=8,
+        fail_on_error=False,
+        display="none",
+    )
+    errors = [f"{s.id}: {s.error.message}" for log in logs for s in log.samples or [] if s.error]
+    assert not errors, errors
+    assert all(log.status == "success" for log in logs)
