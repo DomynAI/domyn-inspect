@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Domyn
 # SPDX-License-Identifier: Apache-2.0
 
-"""BrowseComp, graded by a single judge on the ``grader`` model role.
+"""BrowseComp, graded by a single judge on the ``grader`` model role, closed-book or with web tools.
 
 Same dataset, query prompt, grading prompt and metrics as upstream ``inspect_evals/browse_comp``
 (https://arxiv.org/abs/2504.12516, 1,266 questions), with these differences:
@@ -11,16 +11,22 @@ Same dataset, query prompt, grading prompt and metrics as upstream ``inspect_eva
   fails before any generation when it is unbound. A reply without ``correct: yes|no`` is asked again, up to
   ``GRADER_ATTEMPTS`` calls in all, then scored incorrect as upstream scores it.
 - **No sandbox**: upstream's default ``("docker", compose.yaml)`` serves only its ``web_browser``, which runs headless
-  Chromium in the ``inspect-tool-support`` image. This task is closed-book and needs no sandbox.
+  Chromium in the ``inspect-tool-support`` image. This task needs no sandbox in either mode.
+- **Web tools** (``web=true``): instead of upstream's ``web_search`` (OpenAI, Tavily or Google) and ``web_browser``,
+  domyn-inspect's Brave ``web_search`` and ``web_fetch`` (``domyn_inspect.tools.web``), in the eval process, behind
+  :class:`BrowseCompPolicy`, which keeps the agent away from copies of the benchmark. The agent is inspect's
+  ``react()``, which ends by calling ``submit()``; only the submitted text is graded.
 
 Metrics: upstream's ``browse_comp_accuracy`` and ``calibration_error``. Sample metadata carries ``topic``.
 """
 
 import re
+from typing import Any
 
 from inspect_ai import Task, task
+from inspect_ai.agent import AgentPrompt, AgentSubmit, as_solver, react
 from inspect_ai.dataset import Sample
-from inspect_ai.model import ChatMessageUser
+from inspect_ai.model import ChatMessageUser, GenerateConfig
 from inspect_ai.scorer import CORRECT, INCORRECT, Score, Scorer, Target, scorer
 from inspect_ai.solver import Generate, Solver, TaskState, generate, solver
 from inspect_ai.util import download
@@ -37,6 +43,16 @@ from inspect_evals.browse_comp.utils import record_to_sample
 from inspect_evals.utils import load_csv_dataset
 
 from domyn_inspect.grader import REQUIRES_GRADER, grade, require_grader
+from domyn_inspect.tools.web import Block, check_web_access, web_fetch, web_search
+
+BLOCK_SOURCE = "browse_comp_single_judge/policy"
+
+# upstream's browsing agent prompt, with its tools' names
+WEB_INSTRUCTIONS = """You are an expert at using the web to answer questions.
+Use the web_search() tool to search the web and the web_fetch() tool to read a web page or PDF.
+Note that all the questions have a valid answer, but will likely require browsing the web.
+
+When you are done, call `submit()` with your final response, in the format the question asks for."""
 
 CORRECT_PATTERN = re.compile(r"correct: (yes|no)")
 CONFIDENCE_PATTERN = re.compile(r"confidence: (\d+)")
@@ -45,18 +61,56 @@ ANSWER_PATTERN = re.compile(r"extracted_final_answer: (.*)")
 
 
 @task(name="inspect_evals/browse_comp_single_judge")
-def browse_comp_single_judge() -> Task:
-    """BrowseComp answered in one generation, graded by the ``grader`` role."""
+def browse_comp_single_judge(
+    web: bool = False,  # noqa: FBT002
+    message_limit: int = 100,
+    tool_timeout: int = 300,
+    max_search_results: int = 20,
+    max_fetch_chars: int = 60_000,
+    block_benchmark: bool = True,  # noqa: FBT002
+) -> Task:
+    """BrowseComp answered in one generation, or by an agent with web tools; graded by the ``grader`` role.
+
+    Args:
+        web: Give the model ``web_search`` and ``web_fetch``, in a ``react()`` agent.
+        message_limit: ``web`` only: messages per sample, the agent's turn budget.
+        tool_timeout: ``web`` only: seconds per web request.
+        max_search_results: ``web`` only: results per web_search call, before filtering.
+        max_fetch_chars: ``web`` only: web_fetch output cap, in characters.
+        block_benchmark: ``web`` only: refuse queries, URLs and pages naming BrowseComp (see
+            :class:`BrowseCompPolicy`).
+    """
     download(BROWSE_COMP_DATASET_URL, BROWSE_COMP_DATASET_SHA256, BROWSE_COMP_CACHE_PATH)
     dataset = load_csv_dataset(
         str(BROWSE_COMP_CACHE_PATH), eval_name="browse_comp", sample_fields=browse_comp_record_to_sample
     )
+    common: dict[str, Any] = {
+        "dataset": dataset,
+        "scorer": browse_comp_judge(),
+        "version": EVAL_VERSION.comparability_version,
+        "metadata": {**EVAL_VERSION.to_metadata(), REQUIRES_GRADER: True},
+    }
+    if not web:
+        return Task(solver=[require_grader(), query_prompt(), generate()], **common)
+
+    policy = BrowseCompPolicy() if block_benchmark else None
+    agent = react(
+        prompt=AgentPrompt(instructions=WEB_INSTRUCTIONS),
+        tools=[
+            web_search(max_search_results, tool_timeout, policy, BLOCK_SOURCE),
+            web_fetch(max_fetch_chars, tool_timeout, policy, BLOCK_SOURCE),
+        ],
+        submit=AgentSubmit(answer_only=True),
+        truncation="auto",
+    )
+    # a run without web access would score the agent's guesses: fail now, on the node that runs the eval
+    check_web_access(tool_timeout)
     return Task(
-        dataset=dataset,
-        solver=[require_grader(), query_prompt(), generate()],
-        scorer=browse_comp_judge(),
-        version=EVAL_VERSION.comparability_version,
-        metadata={**EVAL_VERSION.to_metadata(), REQUIRES_GRADER: True},
+        solver=[require_grader(), query_prompt(), as_solver(agent)],
+        message_limit=message_limit,
+        # bytes; inspect's 16 KiB default would cut web_fetch well below max_fetch_chars (UTF-8: <= 4 bytes/char)
+        config=GenerateConfig(max_tool_output=4 * max_fetch_chars + 1024),
+        **common,
     )
 
 
@@ -113,3 +167,37 @@ def parse_verdict(reply: str) -> str | None:
     """``yes`` or ``no`` from the grader's ``correct:`` line, None when there is none."""
     match = CORRECT_PATTERN.search(reply)
     return match.group(1) if match else None
+
+
+class BrowseCompPolicy:
+    """The ``WebPolicy`` of ``web=true``: refuses what names the benchmark, where its questions or answers may leak.
+
+    The dataset's canary (``canary GUID browsecomp:...``), its CSV (``simple-evals/browse_comp_test_set.csv``), mirrors
+    (e.g. Hugging Face datasets named browsecomp) and pages discussing the benchmark all name it: any query, search
+    result, URL or fetched page matching ``browse[ -_]?comp``, ignoring case, is refused.
+    """
+
+    PATTERN = re.compile(r"browse[\s_-]?comp", re.IGNORECASE)
+    RULE = "browse_comp"
+
+    def _check(self, *texts: str) -> Block | None:
+        for text in texts:
+            if self.PATTERN.search(text):
+                return Block(self.RULE, self.PATTERN.pattern)
+        return None
+
+    def check_query(self, query: str, question: str) -> Block | None:  # noqa: ARG002 -- the WebPolicy protocol
+        """Refuse a query naming the benchmark."""
+        return self._check(query)
+
+    def check_result(self, url: str, title: str, snippet: str) -> Block | None:
+        """Leave out a search result naming the benchmark."""
+        return self._check(url, title, snippet)
+
+    def check_url(self, url: str) -> Block | None:
+        """Refuse a URL, or redirect, naming the benchmark."""
+        return self._check(url)
+
+    def check_page(self, title: str, markdown: str) -> Block | None:
+        """Refuse a page naming the benchmark."""
+        return self._check(title, markdown)

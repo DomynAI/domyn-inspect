@@ -1,4 +1,5 @@
-"""browse_comp_single_judge (tasks/browse_comp_single_judge/). The grader is mocked; one test downloads the dataset."""
+"""browse_comp_single_judge (tasks/browse_comp_single_judge/). The grader and HTTP are mocked; one test downloads the
+dataset."""
 
 import asyncio
 import base64
@@ -21,12 +22,14 @@ import domyn_inspect.tasks  # noqa: F401 -- registers every tasks/<task>/'s @tas
 from domyn_inspect import grader as grader_module
 from domyn_inspect.grader import GRADER_ATTEMPTS, require_grader, requires_grader
 from domyn_inspect.tasks.browse_comp_single_judge.browse_comp_single_judge import (
+    BrowseCompPolicy,
     browse_comp_judge,
     browse_comp_record_to_sample,
     browse_comp_single_judge,
     parse_verdict,
     query_prompt,
 )
+from domyn_inspect.tools import web
 
 module = importlib.import_module("domyn_inspect.tasks.browse_comp_single_judge.browse_comp_single_judge")
 CANARY = "BENCHMARK DATA SHOULD NEVER APPEAR AS PLAIN TEXT ONLINE. canary GUID browsecomp:test"
@@ -172,6 +175,68 @@ def test_closed_book_task():
         "query_prompt",
         "generate",
     ]
+
+
+@pytest.mark.usefixtures("fake_data")
+@pytest.mark.parametrize("block_benchmark", [True, False])
+def test_web_task(monkeypatch, block_benchmark):
+    monkeypatch.setenv(web.BRAVE_API_KEY_ENV, "test-key")
+    monkeypatch.setenv(web.USER_AGENT_ENV, "browse-comp-test/1.0 (https://example.org)")
+    checked = []
+    monkeypatch.setattr(module, "check_web_access", checked.append)
+    policies = []
+    real_search = module.web_search
+    monkeypatch.setattr(module, "web_search", lambda *args: policies.append(args[2]) or real_search(*args))
+    task = browse_comp_single_judge(web=True, message_limit=40, tool_timeout=30, block_benchmark=block_benchmark)
+    assert task.sandbox is None
+    assert task.message_limit == 40
+    assert checked == [30]
+    assert requires_grader(task)
+    assert task.config.max_tool_output is not None
+    assert task.config.max_tool_output > 60_000
+    (policy,) = policies
+    assert isinstance(policy, BrowseCompPolicy) if block_benchmark else policy is None
+
+
+def test_web_task_needs_web_access(monkeypatch, fake_data):  # noqa: ARG001 -- the fixture patches the module
+    monkeypatch.setenv(web.BRAVE_API_KEY_ENV, "test-key")
+    monkeypatch.setenv(web.USER_AGENT_ENV, "browse-comp-test/1.0 (https://example.org)")
+
+    def unreachable(_timeout):
+        msg = "The web tools cannot reach Brave Search"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(module, "check_web_access", unreachable)
+    with pytest.raises(RuntimeError, match="cannot reach"):
+        browse_comp_single_judge(web=True)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "browsecomp answers",
+        "BrowseComp benchmark",
+        "browse_comp_test_set.csv",
+        "browse-comp leaderboard",
+        "Browse Comp",
+        CANARY,
+    ],
+)
+def test_policy_blocks_the_benchmark(text):
+    policy = BrowseCompPolicy()
+    assert policy.check_query(text, "") is not None
+    assert policy.check_result("https://example.com", text, "") is not None
+    assert policy.check_result("https://example.com", "", text) is not None
+    assert policy.check_page("", text) is not None
+
+
+def test_policy_urls():
+    policy = BrowseCompPolicy()
+    assert policy.check_url("https://openaipublic.blob.core.windows.net/simple-evals/browse_comp_test_set.csv")
+    assert policy.check_url("https://huggingface.co/datasets/someone/BrowseComp-decrypted")
+    assert policy.check_url("https://en.wikipedia.org/wiki/1900_Summer_Olympics") is None
+    assert policy.check_query("1900 Summer Olympics host city", "") is None
+    assert policy.check_page("Olympics", "Paris hosted the games in 1900.") is None
 
 
 def test_dataset_loads():
