@@ -1,22 +1,39 @@
-"""hle_tools_singularity (tasks/hle_tools_singularity/): CAIS blocklist and its web policy.
+"""hle_tools_singularity (tasks/hle_tools_singularity/): CAIS blocklist, its web policy and task construction.
 
-HTTP is mocked. The web tools themselves are tested in tests/tools/.
+HTTP is mocked, and so are the dataset and the sandbox image. The web tools themselves are tested in tests/tools/.
 """
 
 import asyncio
+import importlib
 from collections.abc import Awaitable
+from typing import Any
 
 import httpx
 import pytest
+from inspect_ai._util.registry import registry_lookup
+from inspect_ai.dataset import MemoryDataset
+from inspect_ai.model import ChatMessageSystem, ChatMessageUser
 from inspect_ai.tool import ToolResult
+from inspect_evals.hle.prompts import SYSTEM_MESSAGES
 
+import domyn_inspect.tasks  # noqa: F401 -- registers every tasks/<task>/'s @task(s)
+from domyn_inspect.grader import requires_grader
+from domyn_inspect.sandboxes.singularity.config import SingularitySandboxConfig
+from domyn_inspect.tasks.hle_tools_singularity import prepare
 from domyn_inspect.tasks.hle_tools_singularity.blocklist import CaisPolicy, load_blocklist
+from domyn_inspect.tasks.hle_tools_singularity.hle_tools_singularity import (
+    BLOCK_SOURCE,
+    diamond_record_to_sample,
+    hle_tools_singularity,
+)
 from domyn_inspect.tools import web
 from domyn_inspect.tools.web import Block
 
+# the package exports the task function under the module's name, so get the module itself
+hle_tools_module = importlib.import_module("domyn_inspect.tasks.hle_tools_singularity.hle_tools_singularity")
 BLOCKLIST = load_blocklist()
 POLICY = CaisPolicy(BLOCKLIST, 8)
-BLOCK_SOURCE = "hle_tools_singularity/blocklist"
+TASK_ARGS: dict[str, Any] = {"message_limit": 50, "tool_timeout": 60, "verbatim_span_words": 8}
 TEST_USER_AGENT = "hle-tools-test/1.0 (https://example.org)"
 
 
@@ -30,6 +47,10 @@ def _run(result: Awaitable[ToolResult]) -> str:
     output = asyncio.run(result)  # pyright: ignore[reportArgumentType] -- the call returns a coroutine
     assert isinstance(output, str)
     return output
+
+
+def test_task_is_registered():
+    assert registry_lookup("task", "inspect_evals/hle_tools_singularity") is not None
 
 
 @pytest.mark.parametrize(
@@ -140,3 +161,108 @@ def test_search_behind_the_blocklist(http, monkeypatch):
     search = web.web_search(20, 5, CaisPolicy(BLOCKLIST, 6), BLOCK_SOURCE)
     assert _run(search("group theory")) == "1. Group\n   URL: https://en.wikipedia.org/wiki/Group\n   A set"
     assert _run(search("what is the order of the group")) == web.BLOCKED_MESSAGE
+
+
+RECORD = {
+    "id": "abc123",
+    "question": "What is 2+2?",
+    "image": "",
+    "answer": "4",
+    "answer_type": "exactMatch",
+    "author_name": "x",
+    "rationale": "",
+    "raw_subject": "Math",
+    "category": "Math",
+    "partition": "reasoning",
+}
+
+
+def test_diamond_record_keeps_partition():
+    sample = diamond_record_to_sample(RECORD)
+    assert sample.metadata is not None
+    assert sample.metadata["partition"] == "reasoning"
+    assert sample.target == "4"
+    assert sample.metadata["uid"] == "abc123"
+
+
+@pytest.fixture
+def fake_image_and_data(monkeypatch, tmp_path):
+    sif = tmp_path / "hle.sif"
+    sif.touch()
+    monkeypatch.setattr(
+        hle_tools_module,
+        "load_dataset",
+        lambda *_args, **_kwargs: MemoryDataset([diamond_record_to_sample(RECORD)]),
+    )
+    return sif
+
+
+@pytest.mark.parametrize(("code", "web_tools"), [(True, False), (True, True), (False, True)])
+def test_task_builds(fake_image_and_data, monkeypatch, code, web_tools):
+    monkeypatch.setenv(web.BRAVE_API_KEY_ENV, "test-key")
+    monkeypatch.setenv(web.USER_AGENT_ENV, TEST_USER_AGENT)
+    checked = []
+    monkeypatch.setattr(hle_tools_module, "check_web_access", checked.append)
+    task = hle_tools_singularity(**TASK_ARGS, code=code, web=web_tools, sif=str(fake_image_and_data))
+    (sample,) = task.dataset
+    assert [type(m) for m in sample.input] == [ChatMessageUser]  # answer format moved to the agent's instructions
+    assert task.message_limit == 50
+    assert checked == ([TASK_ARGS["tool_timeout"]] if web_tools else [])
+    if code:
+        assert task.sandbox is not None
+        assert task.sandbox.type == "singularity"
+        assert task.sandbox.config == SingularitySandboxConfig(
+            sif=str(fake_image_and_data), working_dir="/tmp", allow_internet=False
+        )
+    else:
+        assert task.sandbox is None
+    assert task.config.max_tool_output is not None
+    assert task.config.max_tool_output > 60_000
+    assert requires_grader(task)
+
+
+@pytest.mark.usefixtures("fake_image_and_data")
+def test_no_tools_baseline():
+    task = hle_tools_singularity(code=False, web=False)
+    (sample,) = task.dataset
+    assert isinstance(sample.input, list)
+    assert [type(m) for m in sample.input] == [ChatMessageSystem, ChatMessageUser]  # as hle_single_judge
+    assert sample.input[0].content == SYSTEM_MESSAGES["system_mc"]
+    assert task.sandbox is None
+    assert task.message_limit is None
+    assert requires_grader(task)
+
+
+def test_task_defaults(fake_image_and_data):
+    task = hle_tools_singularity(sif=str(fake_image_and_data))
+    assert task.message_limit == 100
+    assert task.sandbox is not None
+
+
+def test_verified_gold_is_hle_only():
+    with pytest.raises(ValueError, match="only_hle_verified_gold"):
+        hle_tools_module.load_dataset("diamond", include_multi_modal=False, only_hle_verified_gold=True)
+
+
+@pytest.mark.usefixtures("fake_image_and_data")
+def test_task_builds_missing_image(monkeypatch, tmp_path):
+    built = []
+
+    def build(sif_path):
+        built.append(sif_path)
+        sif_path.touch()
+        return sif_path
+
+    monkeypatch.setattr(prepare, "_build", build)
+    sif = tmp_path / "cache" / "missing.sif"
+    task = hle_tools_singularity(**TASK_ARGS, sif=str(sif))
+    assert built == [sif]
+    assert task.sandbox is not None
+    # present now: not built again
+    hle_tools_singularity(**TASK_ARGS, sif=str(sif))
+    assert built == [sif]
+
+
+def test_default_image_is_in_the_sif_cache(monkeypatch, tmp_path):
+    monkeypatch.setenv("INSPECT_SINGULARITY_SIF_DIR", str(tmp_path))
+    assert prepare.default_sif_path() == tmp_path / prepare.SIF_NAME
