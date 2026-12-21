@@ -83,3 +83,14 @@ Source: https://huggingface.co/datasets/NousResearch/Propaganda_Eval
 Included in (judge prompt, verbatim): domyn_inspect/tasks/propaganda_eval/judge_prompt.md
 Included in (adapted, prompt filling and verdict parsing): domyn_inspect/tasks/propaganda_eval/propaganda_eval.py
 License text: domyn_inspect/tasks/propaganda_eval/LICENSE
+
+---
+
+Humanity's Last Exam (HLE-Diamond with tools)
+Copyright (c) 2025 centerforaisafety
+License: MIT
+Source: https://github.com/centerforaisafety/hle (commit 22ed3074b1e7b134bcbc09028d0ba320839b0655)
+
+Included in (verbatim): domyn_inspect/tasks/hle_tools_singularity/data/blocklist.json,
+domyn_inspect/tasks/hle_tools_singularity/data/requirements-tools.txt
+License text: domyn_inspect/tasks/hle_tools_singularity/LICENSE
