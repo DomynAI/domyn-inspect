@@ -263,7 +263,10 @@ def hello_world():
 ```
 
 Export it from the folder's `__init__.py`, and add its tests under `tests/custom_tasks/`. Tasks that need a sandbox can
-use the Docker-free Singularity backend in [`domyn_inspect/sandboxes/`](domyn_inspect/sandboxes/README.md).
+use the Docker-free Singularity backend in [`domyn_inspect/sandboxes/`](domyn_inspect/sandboxes/README.md). Tasks whose
+agent needs the web can use `web_search` (Brave Search, `BRAVE_API_KEY`) and `web_fetch` (`USER_AGENT_ID`) from
+[`domyn_inspect/tools/web.py`](domyn_inspect/tools/web.py). They run in the eval process, without a sandbox, and can
+take a `WebPolicy` that refuses queries, URLs and pages.
 
 ---
 
