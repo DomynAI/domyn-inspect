@@ -1,0 +1,16 @@
+title: 'BrowseComp: A Simple Yet Challenging Benchmark for Browsing Agents (single judge)'
+description: |
+  Upstream inspect_evals/browse_comp graded by the grader role (the [judge] endpoint) instead of the model under test,
+  without a sandbox. Closed-book by default; with web=true, a react() agent with Brave web_search and web_fetch, behind
+  a policy that refuses pages naming the benchmark. Same dataset, prompts and metrics (accuracy, calibration error).
+arxiv: https://arxiv.org/abs/2504.12516
+group: Assistants
+version: "1.0.0"
+tasks:
+  - name: browse_comp_single_judge
+    dataset_samples: 1266
+external_assets:
+  - type: direct_url
+    source: "https://openaipublic.blob.core.windows.net/simple-evals/browse_comp_test_set.csv"
+    fetch_method: download_and_verify
+    state: pinned
