@@ -88,6 +88,24 @@ def test_fetch_html_to_markdown_and_truncation(http):
     assert http.user_agents["https://example.com/p"] == USER_AGENT
 
 
+def _fetch_body(http, body: str) -> str:
+    """What web_fetch returns for a page with this body, after its Title and URL lines."""
+    http["https://example.com/p"] = httpx.Response(200, html=f"<html><body>{body}</body></html>")
+    return _run(web.web_fetch(60_000, 5)("https://example.com/p")).split("\n\n", 1)[1]
+
+
+def test_fetch_keeps_a_page_wrapped_in_a_form(http):
+    body = "<form id='aspnetForm'><input value='state'><select><option>Italy</option></select>"
+    assert _fetch_body(http, body + "<p>The content</p><button>Go</button></form>") == "The content"
+
+
+def test_fetch_keeps_every_article(http):
+    assert _fetch_body(http, "<article>post</article><article>reply</article>").split() == ["post", "reply"]
+    # alone, or with its comments nested in it, an article is the main content
+    alone = "<p>teaser</p><article>post<article>comment</article></article>"
+    assert _fetch_body(http, alone).split() == ["post", "comment"]
+
+
 def test_fetch_without_policy_lets_everything_through(http):
     http["https://example.com/secret"] = httpx.Response(200, text="the secret answer")
     assert _run(web.web_fetch(60_000, 5)("https://example.com/secret")).endswith("the secret answer")

@@ -53,6 +53,22 @@ HTML_TYPES = ("text/html", "application/xhtml+xml")
 MAX_FETCH_BYTES = 20 * 1024 * 1024
 # Brave's free and base plans allow ~1 request/s, so concurrent samples hit 429s.
 SEARCH_ATTEMPTS = 4
+# Removed from a page before its conversion. Not <form>, only its controls: ASP.NET sites wrap the whole body in one.
+PAGE_CHROME = [
+    "script",
+    "style",
+    "noscript",
+    "svg",
+    "nav",
+    "header",
+    "footer",
+    "aside",
+    "iframe",
+    "input",
+    "button",
+    "select",
+    "textarea",
+]
 HTML_TAG = re.compile(r"<[^>]+>")
 
 
@@ -326,11 +342,12 @@ def _to_markdown(body: bytes, content_type: str) -> tuple[str, str]:
 
         soup = BeautifulSoup(body, "lxml")
         title = soup.title.get_text(strip=True) if soup.title else ""
-        for element in soup(
-            ["script", "style", "noscript", "svg", "nav", "header", "footer", "aside", "form", "iframe"]
-        ):
+        for element in soup(PAGE_CHROME):
             element.decompose()
-        main = soup.find("main") or soup.find("article") or soup.body or soup
+        # an <article> is the main content only when it is alone: threads, blog indexes and news lists have one per
+        # entry. Those nested in another (a post's comments) come with it.
+        articles = [a for a in soup("article") if a.find_parent("article") is None]
+        main = soup.find("main") or (articles[0] if len(articles) == 1 else None) or soup.body or soup
         markdown = markdownify(str(main), heading_style="ATX", strip=["img"])
         return title, re.sub(r"\n{3,}", "\n\n", markdown).strip()
     except Exception as ex:  # broken PDFs, malformed or deeply nested pages: pypdf errors, RecursionError, ...
