@@ -29,10 +29,11 @@ Metrics, as upstream: `browse_comp_accuracy` and `calibration_error` (expected c
 
 ## Differences from upstream
 
-- **Judge**: upstream grades with `scorer_model`, which defaults to the model under test. Here it is the `grader`
-  role, required. A reply without `correct: yes|no` is asked again, up to 3 calls in all (upstream: 1), then scored
-  incorrect, as upstream scores it. Each score records `grader_attempts`, `graded`, `judge_stop_reason` and
-  `judge_error`.
+- **Judge**: upstream grades with `scorer_model`, which defaults to the model under test. Here it is the `grader` role,
+  required. Its verdict is read in any case and with Markdown around it (`**Correct:** yes`), where upstream takes only
+  a bare `correct: yes|no` and scores the rest incorrect. After a reply without a verdict, the judge is reminded of the
+  format, up to 3 calls in all (upstream: 1); then the sample is scored incorrect, as upstream does. Each score records
+  `grader_attempts`, `graded`, `judge_stop_reason` and `judge_error`.
 - **Sandbox**: none. Upstream asks for a Docker sandbox in both settings; only its `web_browser` uses it.
 - **Web tools**: upstream's `web_search` (OpenAI's built-in search, Tavily or Google) and `web_browser` (headless
   Chromium in Docker) are replaced by domyn-inspect's [`web_search` and `web_fetch`](../../tools/web.py): Brave Search,

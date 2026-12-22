@@ -8,8 +8,9 @@ Same dataset, query prompt, grading prompt and metrics as upstream ``inspect_eva
 
 - **Judge**: upstream grades with ``scorer_model``, which defaults to the model under test, so a run through the
   runner would grade itself. Here the judge is the ``grader`` role (the ``[judge]`` endpoint), required: the task
-  fails before any generation when it is unbound. A reply without ``correct: yes|no`` is asked again, up to
-  ``GRADER_ATTEMPTS`` calls in all, then scored incorrect as upstream scores it.
+  fails before any generation when it is unbound. Its verdict is read in any case and with Markdown around it, where
+  upstream takes only a bare ``correct: yes|no``. After a reply without one, the judge is reminded of the format, up to
+  ``GRADER_ATTEMPTS`` calls in all; then the sample is scored incorrect, as upstream scores it.
 - **No sandbox**: upstream's default ``("docker", compose.yaml)`` serves only its ``web_browser``, which runs headless
   Chromium in the ``inspect-tool-support`` image. This task needs no sandbox in either mode.
 - **Web tools** (``web=true``): instead of upstream's ``web_search`` (OpenAI, Tavily or Google) and ``web_browser``,
@@ -54,10 +55,28 @@ Note that all the questions have a valid answer, but will likely require browsin
 
 When you are done, call `submit()` with your final response, in the format the question asks for."""
 
-CORRECT_PATTERN = re.compile(r"correct: (yes|no)")
-CONFIDENCE_PATTERN = re.compile(r"confidence: (\d+)")
-REASONING_PATTERN = re.compile(r"reasoning: (.*?)(?=\n\n|$)", re.DOTALL)
-ANSWER_PATTERN = re.compile(r"extracted_final_answer: (.*)")
+
+def _field(name: str, value: str, flags: re.RegexFlag = re.NOFLAG) -> re.Pattern[str]:
+    """Upstream's ``<name>: <value>`` in the judge's reply, in any case and with Markdown or quotes around either.
+
+    Upstream takes only the bare lowercase form, so it scores "**Correct:** yes" as incorrect.
+    """
+    return re.compile(rf"\b{name}[*_`]*[ \t]*:[*_`'\" \t]*{value}", re.IGNORECASE | flags)
+
+
+CORRECT_PATTERN = _field("correct", r"(yes|no)\b")
+CONFIDENCE_PATTERN = _field("confidence", r"(\d+)")
+REASONING_PATTERN = _field("reasoning", r"(.*?)(?=\n\n|$)", re.DOTALL)
+ANSWER_PATTERN = _field("extracted_final_answer", r"(.*)")
+
+# sent after a reply without a verdict; upstream does not ask again
+VERDICT_REMINDER = """Your reply has no verdict in the requested format. Give your judgement again, with these four \
+fields, each on its own line and without any other formatting:
+
+extracted_final_answer: <the answer extracted from the response, or None>
+reasoning: <why it is correct or incorrect>
+correct: <yes or no>
+confidence: <the response's confidence, from 0 to 100>"""
 
 
 @task(name="inspect_evals/browse_comp_single_judge")
@@ -140,7 +159,7 @@ def browse_comp_judge() -> Scorer:
         prompt = GRADER_TEMPLATE.format(
             question=state.input_text, response=state.output.completion, correct_answer=target.text
         )
-        verdict, output, attempts = await grade([ChatMessageUser(content=prompt)], parse_verdict, reminder=None)
+        verdict, output, attempts = await grade([ChatMessageUser(content=prompt)], parse_verdict, VERDICT_REMINDER)
         reply = output.completion
         confidence_match = CONFIDENCE_PATTERN.search(reply)
         reasoning_match = REASONING_PATTERN.search(reply)
@@ -150,7 +169,7 @@ def browse_comp_judge() -> Scorer:
                 "score": CORRECT if verdict == "yes" else INCORRECT,
                 "confidence": min(int(confidence_match.group(1)), 100) if confidence_match else 100,
             },
-            answer=answer_match.group(1) if answer_match else "None",
+            answer=answer_match.group(1).strip("*_`'\" \t") if answer_match else "None",
             explanation=reasoning_match.group(1).strip() if reasoning_match else "None",
             metadata={
                 "grader_attempts": attempts,
@@ -166,7 +185,7 @@ def browse_comp_judge() -> Scorer:
 def parse_verdict(reply: str) -> str | None:
     """``yes`` or ``no`` from the grader's ``correct:`` line, None when there is none."""
     match = CORRECT_PATTERN.search(reply)
-    return match.group(1) if match else None
+    return match.group(1).lower() if match else None
 
 
 class BrowseCompPolicy:

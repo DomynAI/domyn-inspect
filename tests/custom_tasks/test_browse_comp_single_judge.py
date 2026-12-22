@@ -120,7 +120,11 @@ def test_unparseable_verdict_is_asked_again(monkeypatch):
     assert score.value == {"score": CORRECT, "confidence": 85}
     assert score.metadata is not None
     assert score.metadata["grader_attempts"] == 2
-    assert calls[0] == calls[1]  # the same prompt resent
+    # the same prompt, the reply, then the format asked for again
+    prompt, reply, reminder = calls[1]
+    assert [prompt] == calls[0]
+    assert reply.text == "I cannot tell."
+    assert "correct: <yes or no>" in reminder.text
 
 
 def test_no_verdict_after_every_attempt_is_incorrect(monkeypatch):
@@ -134,10 +138,33 @@ def test_no_verdict_after_every_attempt_is_incorrect(monkeypatch):
     assert len(calls) == GRADER_ATTEMPTS
 
 
-def test_parse_verdict():
-    assert parse_verdict("correct: yes") == "yes"
-    assert parse_verdict("x\ncorrect: no\n") == "no"
-    assert parse_verdict("Correct: yes") is None  # upstream's regex is case-sensitive
+@pytest.mark.parametrize(
+    ("reply", "verdict"),
+    [
+        ("correct: yes", "yes"),
+        ("x\ncorrect: no\n", "no"),
+        ("Correct: Yes", "yes"),
+        ("**correct:** yes", "yes"),
+        ("**Correct**: no", "no"),
+        ("- `correct`: **yes**", "yes"),
+        ("correct: 'yes'", "yes"),
+        ("The answer is correct.", None),
+        ("incorrect: no", None),
+        ("correct: not sure", None),
+        ("correct:\n\nNo confidence is given.", None),
+    ],
+)
+def test_parse_verdict(reply, verdict):
+    assert parse_verdict(reply) == verdict
+
+
+def test_fields_of_a_markdown_reply(monkeypatch):
+    reply = "**extracted_final_answer:** Paris\n\n**reasoning:** Same city.\n\n**correct:** yes\n\n**confidence:** 85%"
+    _mock_grader(monkeypatch, reply)
+    score = _score()
+    assert score.value == {"score": CORRECT, "confidence": 85}
+    assert score.answer == "Paris"
+    assert score.explanation == "Same city."
 
 
 def test_missing_grader_role_fails_before_generation():
