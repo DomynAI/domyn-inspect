@@ -56,9 +56,12 @@ What the doc leaves open, and the choices made here:
   `react()` agent. `truncation="auto"` drops old turns when the context fills up.
 - **Prompt**: the HLE answer format (`Explanation / Answer / Confidence`, upstream `system_mc`) is moved into the
   agent's instructions, together with a short description of the tools. The user turn holds only the question. The
-  agent ends by calling `submit()`, and only the submitted text is graded (`answer_only`).
+  agent ends by calling `submit()`, and only the submitted text is graded.
+- **No submission**: an agent stopped before it calls `submit()`, by the message limit for example, is graded as giving
+  no answer, so incorrect, with the confidence of 100 that HLE gives when none is stated. Its last turn is not graded.
+  The sample's store has `domyn_inspect/submitted`, to count these.
 - **Budgets**: task args, by default 100 messages per sample (`message_limit`), 300 s per
-  bash/python call and per web request (`tool_timeout`), and queries refused from 8 words copied from the question
+  bash/python call, per search and per page fetched (`tool_timeout`), and queries refused from 8 words copied from the question
   (`verbatim_span_words`).
 - **Search backend**: the Brave Search API (`BRAVE_API_KEY`).
 - **Fetch User-Agent**: `USER_AGENT_ID`, required with `web=true`. Sites such as Wikipedia refuse generic

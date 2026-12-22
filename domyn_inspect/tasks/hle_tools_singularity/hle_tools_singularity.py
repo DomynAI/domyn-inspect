@@ -8,7 +8,7 @@ A sample goes through:
 1. :func:`load_dataset`: the question, as upstream ``inspect_evals/hle`` maps it (HLE-Diamond adds its
    ``partition``). With a tool, the HLE answer format moves from the system message to the agent's instructions.
 2. ``require_grader``: fails before any generation if the ``grader`` role (the ``[judge]`` endpoint) is unbound.
-3. The answer: inspect's ``react()`` agent, which ends by calling ``submit()``, with
+3. The answer: inspect's ``react()`` agent, which ends by calling ``submit()`` (``submitting_agent``), with
    - ``code``: ``bash`` and ``python`` in a Singularity sandbox without network, its image built by ``prepare.py``;
    - ``web``: ``web_search`` and ``web_fetch`` (``domyn_inspect.tools.web``) behind CAIS's blocklist
      (``blocklist.py``). They run in the eval process, not in the sandbox.
@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from inspect_ai import Epochs, Task, task
-from inspect_ai.agent import AgentPrompt, AgentSubmit, as_solver, react
+from inspect_ai.agent import as_solver
 from inspect_ai.dataset import Dataset, Sample, hf_dataset
 from inspect_ai.model import ChatMessageSystem, GenerateConfig
 from inspect_ai.solver import generate
@@ -37,6 +37,7 @@ from inspect_evals.utils.metric_spec import with_metrics
 
 from domyn_inspect.grader import GRADER_ATTEMPTS, REQUIRES_GRADER, require_grader
 from domyn_inspect.sandboxes.singularity.config import SingularitySandboxConfig
+from domyn_inspect.submission import submitting_agent
 from domyn_inspect.tools.web import check_web_access, remember_question, web_fetch, web_search
 
 from .blocklist import CaisPolicy, load_blocklist
@@ -140,15 +141,8 @@ def hle_tools_singularity(
     for sample in samples:
         if not isinstance(sample.input, str):
             sample.input = [m for m in sample.input if not isinstance(m, ChatMessageSystem)]
-    agent = react(
-        prompt=AgentPrompt(
-            instructions=TOOLS_INSTRUCTIONS.format(
-                tools=" ".join(instructions), answer_format=SYSTEM_MESSAGES["system_mc"]
-            )
-        ),
-        tools=tools,
-        submit=AgentSubmit(answer_only=True),
-        truncation="auto",
+    agent = submitting_agent(
+        TOOLS_INSTRUCTIONS.format(tools=" ".join(instructions), answer_format=SYSTEM_MESSAGES["system_mc"]), tools
     )
     return Task(
         solver=[require_grader(), remember_question(), as_solver(agent)],
