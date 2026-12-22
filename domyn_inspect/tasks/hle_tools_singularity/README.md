@@ -61,9 +61,10 @@ What the doc leaves open, and the choices made here:
   no answer, so incorrect, with the confidence of 100 that HLE gives when none is stated. Its last turn is not graded.
   The sample's store has `domyn_inspect/submitted`, to count these.
 - **Budgets**: task args, by default 100 messages per sample (`message_limit`), 300 s per
-  bash/python call, per search and per page fetched (`tool_timeout`), and queries refused from 8 words copied from the question
-  (`verbatim_span_words`).
-- **Search backend**: the Brave Search API (`BRAVE_API_KEY`).
+  bash/python call, per search and per page fetched (`tool_timeout`), and queries refused from 8 words copied from the
+  question (`verbatim_span_words`).
+- **Search backend**: the Brave Search API (`BRAVE_API_KEY`). The samples of a run share the plan's rate limit, so a
+  slow plan makes a slow run: at 1 request/s, 1,000 samples of 10 searches take almost 3 hours of searching.
 - **Fetch User-Agent**: `USER_AGENT_ID`, required with `web=true`. Sites such as Wikipedia refuse generic
   clients (HTTP 403). The [Wikimedia policy](https://foundation.wikimedia.org/wiki/Policy:User-Agent_policy) asks for
   a client name with contact details, e.g. `domyn-eval-hle/1.0 (https://your.site; you@example.org)`.
@@ -102,10 +103,13 @@ internet, give the job a forward proxy: set `HTTPS_PROXY` and `HTTP_PROXY` (and 
 and list the nodes serving the model and judge in `NO_PROXY`, so those requests stay direct. Run without a SLURM job,
 on a node with internet, the suite needs no proxy.
 
-At task creation, `web=true` sends one Brave Search request, and fails the run if it gets no answer or the key is
-rejected: a job without web access fails on its compute node before any generation. Without the check, every search
-and fetch would fail with a tool error, and the agent would carry on and produce "code and web tools" scores without
-the web. A web outage later in the run is not caught: count the failed web calls in the logs (`Search failed`,
+`web_fetch` refuses hosts that resolve to a loopback, private or link-local address. A name the node cannot resolve is
+left to the proxy, which should itself refuse internal destinations.
+
+At task creation, `web=true` sends one Brave Search request, and fails the run if it gets no answer, the key is
+rejected or the plan's quota is exhausted: a job without web access fails on its compute node before any generation.
+Without the check, every search and fetch would fail with a tool error, and the agent would carry on and produce "code
+and web tools" scores without the web. A web outage later in the run is not caught: count the failed web calls in the logs (`Search failed`,
 `Fetch failed`).
 
 ## Data
