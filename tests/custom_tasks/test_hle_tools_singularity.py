@@ -121,6 +121,11 @@ def test_policy_applies_the_span_length():
     assert CaisPolicy(BLOCKLIST, 20).check_query(span, question) is None
 
 
+def test_policy_needs_the_question():
+    with pytest.raises(RuntimeError, match="remember_question"):
+        POLICY.check_query("group order", "")
+
+
 @pytest.fixture
 def http(monkeypatch):
     """Route the web tools' httpx clients to the returned dict, url -> httpx.Response."""

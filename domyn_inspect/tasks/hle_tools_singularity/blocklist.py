@@ -184,7 +184,11 @@ class CaisPolicy:
     verbatim_span_words: int
 
     def check_query(self, query: str, question: str) -> Block | None:
-        """``Blocklist.check_query`` with this policy's span length."""
+        """``Blocklist.check_query`` with this policy's span length; raises without a question to compare with."""
+        if not question.strip():
+            # not a ToolError: without it the span rule would pass every query, unnoticed
+            msg = "CaisPolicy needs the sample's question: put remember_question() before the agent."
+            raise RuntimeError(msg)
         return self.blocklist.check_query(query, question, self.verbatim_span_words)
 
     def check_result(self, url: str, title: str, snippet: str) -> Block | None:

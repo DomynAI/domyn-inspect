@@ -95,7 +95,11 @@ class WebPolicy(Protocol):
     """What the web tools may send and show. Each check returns the :class:`Block` that refuses it, or None."""
 
     def check_query(self, query: str, question: str) -> Block | None:
-        """A search query, before the backend is called; ``question`` is the sample's (see ``remember_question``)."""
+        """A search query, before the backend is called.
+
+        ``question`` is the sample's, or empty when the task does not run ``remember_question``: a policy that needs it
+        should raise then.
+        """
         ...
 
     def check_result(self, url: str, title: str, snippet: str) -> Block | None:
