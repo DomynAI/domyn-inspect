@@ -1,6 +1,8 @@
 """domyn_inspect/tools/web.py: web_search, web_fetch, check_web_access and the WebPolicy hooks. HTTP is mocked."""
 
 import asyncio
+import subprocess
+import sys
 import time
 from collections.abc import Awaitable
 
@@ -371,6 +373,27 @@ def test_fetch_converts_pages_in_a_worker_process(http, monkeypatch):
     assert isinstance(error, ToolError)  # raised in the worker
     assert "Could not read the PDF" in str(error)
     assert calls == [web._to_markdown] * 2
+
+
+# ``python -m domyn_inspect`` with a page conversion as its command line
+CONVERT_FROM_THE_CLI = """
+import asyncio, runpy
+from domyn_inspect import cli
+from domyn_inspect.tools import web
+
+page = b"<html><body><h1>Primes</h1></body></html>"
+cli.main = lambda: print(asyncio.run(web._convert(page, "text/html", 60)))
+runpy.run_module("domyn_inspect", run_name="__main__", alter_sys=True)
+"""
+
+
+def test_pages_convert_under_the_runner():
+    """The worker process imports the main module again, which must not start a second run."""
+    run = subprocess.run(
+        [sys.executable, "-c", CONVERT_FROM_THE_CLI], capture_output=True, text=True, timeout=120, check=False
+    )
+    assert run.returncode == 0, run.stderr
+    assert "# Primes" in run.stdout
 
 
 def test_a_stuck_conversion_is_killed(monkeypatch):
