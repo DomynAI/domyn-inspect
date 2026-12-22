@@ -173,7 +173,8 @@ def remember_question() -> Solver:
     return solve
 
 
-@tool
+# max_output=0: inspect's 16 KiB default would cut the results mid-entry; max_results bounds them already
+@tool(max_output=0)
 def web_search(
     max_results: int,
     timeout: int,
@@ -305,7 +306,8 @@ def _to_text(fragment: str) -> str:
     return html.unescape(HTML_TAG.sub("", fragment))
 
 
-@tool
+# max_output=0: max_chars is the cap, and inspect's 16 KiB default would cut the page well below it
+@tool(max_output=0)
 def web_fetch(
     max_chars: int,
     timeout: int,

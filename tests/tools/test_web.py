@@ -6,7 +6,8 @@ from collections.abc import Awaitable
 
 import httpx
 import pytest
-from inspect_ai.tool import ToolError, ToolResult
+from inspect_ai.model import ChatMessageAssistant, execute_tools
+from inspect_ai.tool import ToolCall, ToolDef, ToolError, ToolResult
 
 from domyn_inspect.tools import web
 from domyn_inspect.tools.web import Block
@@ -118,6 +119,16 @@ def test_fetch_keeps_every_article(http):
     # alone, or with its comments nested in it, an article is the main content
     alone = "<p>teaser</p><article>post<article>comment</article></article>"
     assert _fetch_body(http, alone).split() == ["post", "comment"]
+
+
+def test_output_is_not_cut_below_max_chars(http):
+    """Through inspect's own tool loop, which cuts the output of a tool without a cap of its own at 16 KiB."""
+    http["https://example.com/long"] = httpx.Response(200, text="x" * 59_000)
+    call = ToolCall(id="1", function="web_fetch", arguments={"url": "https://example.com/long"})
+    message = ChatMessageAssistant(content="", tool_calls=[call])
+    messages, _ = asyncio.run(execute_tools([message], [web.web_fetch(60_000, 5)]))
+    assert messages[0].text.count("x") >= 59_000
+    assert ToolDef(web.web_search(20, 5)).max_output == 0
 
 
 def test_fetch_without_policy_lets_everything_through(http):

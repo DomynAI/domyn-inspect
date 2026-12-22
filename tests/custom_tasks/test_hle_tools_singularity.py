@@ -226,8 +226,7 @@ def test_task_builds(fake_image_and_data, monkeypatch, code, web_tools):
         )
     else:
         assert task.sandbox is None
-    assert task.config.max_tool_output is not None
-    assert task.config.max_tool_output > 60_000
+    assert task.config.max_tool_output is None  # bash and python keep inspect's default cap
     assert requires_grader(task)
 
 

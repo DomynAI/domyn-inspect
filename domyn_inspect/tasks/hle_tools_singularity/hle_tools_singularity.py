@@ -154,8 +154,6 @@ def hle_tools_singularity(
         solver=[require_grader(), remember_question(), as_solver(agent)],
         sandbox=sandbox,
         message_limit=message_limit,
-        # bytes; inspect's 16 KiB default would cut web_fetch well below max_fetch_chars (UTF-8: <= 4 bytes/char)
-        config=GenerateConfig(max_tool_output=4 * max_fetch_chars + 1024),
         **common,
     )
 
