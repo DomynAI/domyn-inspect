@@ -78,7 +78,7 @@ def hle_tools_singularity(
         code: Give the agent ``bash`` and ``python`` in the sandbox.
         web: Give the agent ``web_search`` and ``web_fetch``.
         message_limit: Messages per sample, the agent's turn budget.
-        tool_timeout: Seconds per bash/python call, and per web request.
+        tool_timeout: Seconds per bash/python call, per search and per page fetched, redirects included.
         verbatim_span_words: web_search refuses a query sharing this many consecutive words with the question.
         dataset: ``diamond`` (cais/hle-diamond, 1,000 questions) or ``hle`` (cais/hle, as upstream loads it).
         include_multi_modal: Keep the questions that come with an image.

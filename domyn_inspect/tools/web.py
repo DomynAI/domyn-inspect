@@ -34,7 +34,10 @@ import socket
 from dataclasses import dataclass
 from typing import Protocol
 
+import anyio
+import anyio.to_process
 import httpx
+from anyio.lowlevel import RunVar
 from bs4 import BeautifulSoup
 from inspect_ai.log import transcript
 from inspect_ai.solver import Generate, Solver, TaskState, solver
@@ -55,6 +58,8 @@ HTML_TYPES = ("text/html", "application/xhtml+xml")
 # web_fetch reads at most this many (decoded) bytes: bodies are buffered in the process running every sample
 MAX_FETCH_BYTES = 20 * 1024 * 1024
 MAX_REDIRECTS = 20
+# Processes converting pages at the same time, for all the samples of the run
+CONVERSION_WORKERS = 4
 # Brave's free and base plans allow ~1 request/s, so concurrent samples hit 429s.
 SEARCH_ATTEMPTS = 4
 # Removed from a page before its conversion. Not <form>, only its controls: ASP.NET sites wrap the whole body in one.
@@ -247,7 +252,7 @@ def web_fetch(
 
     Args:
         max_chars: Output cap, in characters.
-        timeout: Seconds per request.
+        timeout: Seconds for the download, redirects included, and again for the conversion to Markdown.
         policy: The checks URLs and pages go through; None lets everything through.
         block_source: The ``source`` of the ``InfoEvent`` logged for each block.
         max_bytes: Download cap: a larger body is refused (ToolError) once that much has been read.
@@ -267,12 +272,18 @@ def web_fetch(
             msg = "Only http(s) URLs can be fetched."
             raise ToolError(msg)
         try:
-            content_type, body, final_url = await _download(url, policy, user_agent, timeout, max_bytes)
+            # httpx's own timeout is per read, so a server sending a byte at a time would never reach it
+            async with asyncio.timeout(timeout):
+                content_type, body, final_url = await _download(url, policy, user_agent, timeout, max_bytes)
+        except TimeoutError as ex:
+            msg = f"Fetch failed: not complete after {timeout} s"
+            raise ToolError(msg) from ex
         except _BlockedError as ex:
             _log_block(block_source, "web_fetch", ex.url, ex.block)
             return BLOCKED_MESSAGE
-        title, markdown = _to_markdown(body, content_type)
-        if policy and (block := policy.check_page(title, markdown)):
+        title, markdown = await _convert(body, content_type, timeout)
+        # in a thread: a policy's patterns can take a while on a long page
+        if policy and (block := await asyncio.to_thread(policy.check_page, title, markdown)):
             _log_block(block_source, "web_fetch", final_url, block)
             return BLOCKED_MESSAGE
         page = f"Title: {title}\nURL: {final_url}\n\n{markdown}"
@@ -357,6 +368,34 @@ async def _resolve(host: str) -> list[str]:
     except OSError:
         return []
     return [str(info[4][0]) for info in infos]
+
+
+_conversion_limiter: RunVar[anyio.CapacityLimiter] = RunVar("_conversion_limiter")
+
+
+async def _convert(body: bytes, content_type: str, timeout: int) -> tuple[str, str]:
+    """:func:`_to_markdown` in a worker process, killed after ``timeout`` seconds.
+
+    The parsers are pure CPU work, seconds of it on a long PDF: in the eval process they would stop every other
+    sample's model, judge and tool calls.
+    """
+    try:
+        limiter = _conversion_limiter.get()
+    except LookupError:
+        limiter = anyio.CapacityLimiter(CONVERSION_WORKERS)
+        _conversion_limiter.set(limiter)
+    try:
+        async with asyncio.timeout(timeout):
+            return await _in_worker(_to_markdown, body, content_type, cancellable=True, limiter=limiter)
+    except TimeoutError as ex:
+        msg = f"Could not read the page: not converted after {timeout} s"
+        raise ToolError(msg) from ex
+    except anyio.BrokenWorkerProcess as ex:  # e.g. killed for its memory use
+        msg = "Could not read the page: the conversion crashed"
+        raise ToolError(msg) from ex
+
+
+_in_worker = anyio.to_process.run_sync
 
 
 def _to_markdown(body: bytes, content_type: str) -> tuple[str, str]:

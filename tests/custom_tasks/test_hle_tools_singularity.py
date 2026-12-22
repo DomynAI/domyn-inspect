@@ -136,7 +136,11 @@ def http(monkeypatch):
     async def public(_host: str) -> list[str]:
         return ["93.184.215.14"]
 
+    async def inline(func, *args, **_kwargs):
+        return func(*args)
+
     monkeypatch.setattr(web, "_resolve", public)
+    monkeypatch.setattr(web, "_in_worker", inline)
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
         web.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw)

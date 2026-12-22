@@ -1,6 +1,7 @@
 """domyn_inspect/tools/web.py: web_search, web_fetch, check_web_access and the WebPolicy hooks. HTTP is mocked."""
 
 import asyncio
+import time
 from collections.abc import Awaitable
 
 import httpx
@@ -51,6 +52,11 @@ async def _public(host: str) -> list[str]:  # noqa: ARG001 -- _resolve's signatu
     return ["93.184.215.14"]
 
 
+async def _inline(func, *args, **_kwargs):
+    """In place of ``web._in_worker``: the conversion in this process, where a test can patch it."""
+    return func(*args)
+
+
 class _Routes(dict):
     """url -> httpx.Response to serve; ``user_agents``: url -> the User-Agent it was requested with."""
 
@@ -73,6 +79,7 @@ def http(monkeypatch):
     monkeypatch.setenv(web.USER_AGENT_ENV, USER_AGENT)
     monkeypatch.setenv(web.BRAVE_API_KEY_ENV, "test-key")
     monkeypatch.setattr(web, "_resolve", _public)
+    monkeypatch.setattr(web, "_in_worker", _inline)
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
         web.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw)
@@ -239,6 +246,56 @@ def test_fetch_redirect_loop(http):
     http["https://example.com/loop"] = httpx.Response(302, headers={"location": "https://example.com/loop"})
     with pytest.raises(ToolError, match="redirects"):
         _run(web.web_fetch(60_000, 5)("https://example.com/loop"))
+
+
+def test_fetch_deadline_covers_a_slow_body(http):
+    async def drip():
+        while True:
+            yield b"x"
+            await asyncio.sleep(0.05)
+
+    http["https://example.com/slow"] = httpx.Response(200, content=drip(), headers={"content-type": "text/plain"})
+    with pytest.raises(ToolError, match="not complete after 1 s"):
+        _run(web.web_fetch(60_000, 1)("https://example.com/slow"))
+
+
+REAL_WORKER = web._in_worker
+
+
+def test_fetch_converts_pages_in_a_worker_process(http, monkeypatch):
+    calls = []
+
+    async def worker(func, *args, **kwargs):
+        calls.append(func)
+        return await REAL_WORKER(func, *args, **kwargs)
+
+    monkeypatch.setattr(web, "_in_worker", worker)
+    http["https://example.com/p"] = httpx.Response(200, html="<html><body><h1>Primes</h1></body></html>")
+    http["https://example.com/bad"] = httpx.Response(200, content=b"%PDF-broken")
+    fetch = web.web_fetch(60_000, 60)
+
+    async def both() -> list[ToolResult | BaseException]:
+        return await asyncio.gather(
+            fetch("https://example.com/p"), fetch("https://example.com/bad"), return_exceptions=True
+        )
+
+    page, error = asyncio.run(both())
+    assert str(page).endswith("# Primes")
+    assert isinstance(error, ToolError)  # raised in the worker
+    assert "Could not read the PDF" in str(error)
+    assert calls == [web._to_markdown] * 2
+
+
+def test_a_stuck_conversion_is_killed(monkeypatch):
+    monkeypatch.setattr(web, "_to_markdown", _stuck)
+    start = time.monotonic()
+    with pytest.raises(ToolError, match="not converted after 3 s"):
+        asyncio.run(web._convert(b"", "text/html", 3))
+    assert time.monotonic() - start < 30
+
+
+def _stuck(_body: bytes, _content_type: str) -> None:
+    time.sleep(120)
 
 
 REAL_RESOLVE = web._resolve
