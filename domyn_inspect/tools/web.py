@@ -289,13 +289,15 @@ async def _brave_search(query: str, count: int, timeout: int, api_key: str) -> l
         msg = f"Search failed: HTTP {response.status_code}"
         raise ToolError(msg)
     try:
-        results = response.json().get("web", {}).get("results", [])
-    except ValueError as ex:
+        # any of these can be missing or null
+        results = (response.json().get("web") or {}).get("results") or []
+        return [
+            (r.get("url") or "", _to_text(r.get("title") or ""), _to_text(r.get("description") or ""))
+            for r in results[:count]
+        ]
+    except (ValueError, AttributeError, TypeError, KeyError) as ex:  # not JSON, or not of the documented shape
         msg = "Search failed: unreadable response"
         raise ToolError(msg) from ex
-    return [
-        (r.get("url", ""), _to_text(r.get("title", "")), _to_text(r.get("description", ""))) for r in results[:count]
-    ]
 
 
 def _to_text(fragment: str) -> str:

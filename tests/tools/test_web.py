@@ -200,6 +200,25 @@ def test_search_no_results_and_errors(http):
         _run(web.web_search(20, 5)("x"))
 
 
+@pytest.mark.parametrize("body", [{}, {"web": None}, {"web": {"results": None}}])
+def test_search_response_without_results(http, body):
+    http[web.BRAVE_SEARCH_URL] = httpx.Response(200, json=body)
+    assert _run(web.web_search(20, 5)("x")) == "No results."
+
+
+def test_search_result_with_null_fields(http):
+    results = [{"url": "https://example.com", "title": "Primes", "description": None}]
+    http[web.BRAVE_SEARCH_URL] = httpx.Response(200, json={"web": {"results": results}})
+    assert _run(web.web_search(20, 5)("x")).startswith("1. Primes\n   URL: https://example.com")
+
+
+@pytest.mark.parametrize("body", [[], {"web": ["x"]}, {"web": {"results": ["x"]}}])
+def test_malformed_search_response_is_a_tool_error(http, body):
+    http[web.BRAVE_SEARCH_URL] = httpx.Response(200, json=body)
+    with pytest.raises(ToolError, match="unreadable"):
+        _run(web.web_search(20, 5)("x"))
+
+
 def test_searches_of_concurrent_samples_share_the_plans_rate(http):
     served = []
 
