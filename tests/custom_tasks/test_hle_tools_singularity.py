@@ -132,6 +132,11 @@ def http(monkeypatch):
 
     monkeypatch.setenv(web.USER_AGENT_ENV, TEST_USER_AGENT)
     monkeypatch.setenv(web.BRAVE_API_KEY_ENV, "test-key")
+
+    async def public(_host: str) -> list[str]:
+        return ["93.184.215.14"]
+
+    monkeypatch.setattr(web, "_resolve", public)
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
         web.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw)

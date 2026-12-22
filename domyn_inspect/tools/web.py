@@ -18,7 +18,8 @@ produce scores: :func:`check_web_access` fails the task at creation instead, e.g
 and no proxy.
 
 Requests honour ``HTTPS_PROXY``/``HTTP_PROXY`` and ``NO_PROXY``, as httpx does: on nodes without internet, route the
-web through a forward proxy and keep the model endpoints in ``NO_PROXY``.
+web through a forward proxy and keep the model endpoints in ``NO_PROXY``. ``web_fetch`` refuses hosts that resolve to
+a non-public address; behind a proxy that resolves names itself, the proxy has to refuse internal destinations.
 """
 
 from __future__ import annotations
@@ -26,8 +27,10 @@ from __future__ import annotations
 import asyncio
 import html
 import io
+import ipaddress
 import os
 import re
+import socket
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -51,6 +54,7 @@ MEDIA_TYPES = ("image/", "audio/", "video/")
 HTML_TYPES = ("text/html", "application/xhtml+xml")
 # web_fetch reads at most this many (decoded) bytes: bodies are buffered in the process running every sample
 MAX_FETCH_BYTES = 20 * 1024 * 1024
+MAX_REDIRECTS = 20
 # Brave's free and base plans allow ~1 request/s, so concurrent samples hit 429s.
 SEARCH_ATTEMPTS = 4
 # Removed from a page before its conversion. Not <form>, only its controls: ASP.NET sites wrap the whole body in one.
@@ -284,41 +288,75 @@ async def _download(
 ) -> tuple[str, bytes, str]:
     """``(content type, body, final URL)`` of ``url``; raises ``_BlockedError`` before requesting a blocked URL.
 
-    Every request, the first and each redirect, is checked against the policy before it is sent.
+    Redirects are followed here rather than by httpx, which reads the whole body of each one, however large. Every
+    request, the first and each redirect, is checked before it is sent: against the policy, then for a public address.
     """
-
-    async def check_request(request: httpx.Request) -> None:
-        if policy and (block := policy.check_url(str(request.url))):
-            raise _BlockedError(str(request.url), block)
-
     try:
-        async with (
-            httpx.AsyncClient(
-                follow_redirects=True,
-                timeout=timeout,
-                headers={"User-Agent": user_agent},
-                event_hooks={"request": [check_request]},
-            ) as client,
-            client.stream("GET", url) as response,
-        ):
-            content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
-            if content_type.startswith(MEDIA_TYPES):
-                msg = f"Not fetched: {content_type} content is not returned."
-                raise ToolError(msg)
-            if response.status_code >= 400:
-                msg = f"Fetch failed: HTTP {response.status_code}"
-                raise ToolError(msg)
-            body = bytearray()
-            async for chunk in response.aiter_bytes():
-                body += chunk
-                if len(body) > max_bytes:
-                    msg = f"Not fetched: the content is larger than {max_bytes // (1024 * 1024)} MB."
-                    raise ToolError(msg)
-            return content_type, bytes(body), str(response.url)
+        async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": user_agent}) as client:
+            request = client.build_request("GET", url)
+            for _ in range(MAX_REDIRECTS + 1):
+                if policy and (block := policy.check_url(str(request.url))):
+                    raise _BlockedError(str(request.url), block)
+                await _check_public(request.url.host)
+                response = await client.send(request, stream=True, follow_redirects=False)
+                try:
+                    if response.next_request is None:
+                        return await _read(response, max_bytes)
+                    request = response.next_request
+                finally:
+                    await response.aclose()
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as ex:
         # anything but a ToolError would fail the whole sample, not just this call
         msg = f"Fetch failed: {type(ex).__name__}"
         raise ToolError(msg) from ex
+    msg = f"Fetch failed: more than {MAX_REDIRECTS} redirects"
+    raise ToolError(msg)
+
+
+async def _read(response: httpx.Response, max_bytes: int) -> tuple[str, bytes, str]:
+    """``(content type, body, URL)`` of a streamed response that is not a redirect."""
+    content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    if content_type.startswith(MEDIA_TYPES):
+        msg = f"Not fetched: {content_type} content is not returned."
+        raise ToolError(msg)
+    if response.status_code >= 400:
+        msg = f"Fetch failed: HTTP {response.status_code}"
+        raise ToolError(msg)
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        body += chunk
+        if len(body) > max_bytes:
+            msg = f"Not fetched: the content is larger than {max_bytes // (1024 * 1024)} MB."
+            raise ToolError(msg)
+    return content_type, bytes(body), str(response.url)
+
+
+async def _check_public(host: str) -> None:
+    """Refuse (ToolError) a host with a loopback, private, link-local or otherwise non-public address.
+
+    The URL is the model's, or a page's redirect, and the request leaves from the eval process: without this it could
+    read the model and judge endpoints, other services of the cluster or a cloud's metadata.
+
+    A name that does not resolve here is let through: behind a forward proxy it is the proxy that resolves it, and
+    without one the request fails by itself. The proxy must refuse internal destinations on its own, and a name whose
+    address changes between this lookup and the request is not caught.
+    """
+    for address in await _resolve(host):
+        ip = ipaddress.ip_address(address.split("%")[0])
+        if isinstance(ip, ipaddress.IPv6Address):
+            ip = ip.ipv4_mapped or ip
+        if not ip.is_global or ip.is_multicast:
+            msg = "Not fetched: only public web addresses can be fetched."
+            raise ToolError(msg)
+
+
+async def _resolve(host: str) -> list[str]:
+    """The addresses of ``host``, a name or an IP address in any notation; none when it does not resolve."""
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return []
+    return [str(info[4][0]) for info in infos]
 
 
 def _to_markdown(body: bytes, content_type: str) -> tuple[str, str]:

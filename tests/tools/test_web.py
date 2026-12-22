@@ -46,6 +46,11 @@ def _run(result: Awaitable[ToolResult]) -> str:
     return output
 
 
+async def _public(host: str) -> list[str]:  # noqa: ARG001 -- _resolve's signature
+    """In place of ``web._resolve``: no DNS lookup, every host is public."""
+    return ["93.184.215.14"]
+
+
 class _Routes(dict):
     """url -> httpx.Response to serve; ``user_agents``: url -> the User-Agent it was requested with."""
 
@@ -67,6 +72,7 @@ def http(monkeypatch):
 
     monkeypatch.setenv(web.USER_AGENT_ENV, USER_AGENT)
     monkeypatch.setenv(web.BRAVE_API_KEY_ENV, "test-key")
+    monkeypatch.setattr(web, "_resolve", _public)
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
         web.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw)
@@ -216,6 +222,68 @@ def test_fetch_size_cap(http):
     http["https://example.com/stream"] = httpx.Response(200, content=chunks(), headers=text)
     with pytest.raises(ToolError, match="larger than"):
         _run(tool("https://example.com/stream"))
+
+
+def test_fetch_does_not_read_redirect_bodies(http):
+    async def endless():
+        pytest.fail("the redirect's body was read")
+        yield b""
+
+    http["https://example.com/go"] = httpx.Response(302, headers={"location": "/there"}, content=endless())
+    http["https://example.com/there"] = httpx.Response(200, text="arrived")
+    out = _run(web.web_fetch(60_000, 5)("https://example.com/go"))
+    assert out == "Title: \nURL: https://example.com/there\n\narrived"
+
+
+def test_fetch_redirect_loop(http):
+    http["https://example.com/loop"] = httpx.Response(302, headers={"location": "https://example.com/loop"})
+    with pytest.raises(ToolError, match="redirects"):
+        _run(web.web_fetch(60_000, 5)("https://example.com/loop"))
+
+
+REAL_RESOLVE = web._resolve
+
+
+@pytest.mark.usefixtures("http")
+@pytest.mark.parametrize(
+    "host",
+    [
+        "localhost:8000",
+        "127.0.0.1",
+        "2130706433",  # 127.0.0.1 as one number
+        "10.1.2.3",
+        "192.168.0.1",
+        "169.254.169.254",  # cloud metadata
+        "0.0.0.0",
+        "[::1]",
+        "[::ffff:10.1.2.3]",
+        "[fe80::1]",
+    ],
+)
+def test_fetch_refuses_non_public_addresses(monkeypatch, host):
+    # refused before any request: no route registered
+    monkeypatch.setattr(web, "_resolve", REAL_RESOLVE)
+    with pytest.raises(ToolError, match="only public"):
+        _run(web.web_fetch(60_000, 5)(f"http://{host}/v1/models"))
+
+
+def test_fetch_refuses_a_redirect_to_a_non_public_address(http, monkeypatch):
+    async def resolve(host):
+        return ["93.184.215.14", "10.0.0.7"] if host == "node.internal" else ["93.184.215.14"]
+
+    monkeypatch.setattr(web, "_resolve", resolve)
+    http["https://example.com/go"] = httpx.Response(302, headers={"location": "http://node.internal/v1/models"})
+    with pytest.raises(ToolError, match="only public"):
+        _run(web.web_fetch(60_000, 5)("https://example.com/go"))
+
+
+def test_fetch_leaves_unresolved_names_to_the_proxy(http, monkeypatch):
+    async def unresolved(_host):
+        return []
+
+    monkeypatch.setattr(web, "_resolve", unresolved)
+    http["https://example.com/p"] = httpx.Response(200, text="through the proxy")
+    assert _run(web.web_fetch(60_000, 5)("https://example.com/p")).endswith("through the proxy")
 
 
 def test_fetch_html_errors_are_tool_errors(http, monkeypatch):
