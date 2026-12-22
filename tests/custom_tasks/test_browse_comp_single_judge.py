@@ -7,9 +7,11 @@ import importlib
 from typing import cast
 
 import pytest
+from inspect_ai import Task
+from inspect_ai import eval as inspect_eval
 from inspect_ai._util.error import PrerequisiteError
 from inspect_ai._util.registry import registry_lookup, registry_unqualified_name
-from inspect_ai.dataset import MemoryDataset
+from inspect_ai.dataset import MemoryDataset, Sample
 from inspect_ai.model import ChatMessageUser, ModelName, ModelOutput, get_model
 from inspect_ai.scorer import CORRECT, INCORRECT, Score, Target
 from inspect_ai.solver import Generate
@@ -100,7 +102,7 @@ def _score(answer: str = "Exact Answer: Paris") -> Score:
 def test_scorer(monkeypatch, correct, value):
     calls = _mock_grader(monkeypatch, REPLY.format(correct=correct))
     score = _score()
-    assert score.value == {"score": value, "confidence": 85}
+    assert score.value == {"score": value, "confidence": 85, "ungraded": 0}
     assert score.answer == "Paris"
     assert score.explanation == "The response names Paris, which is the correct answer."
     assert score.metadata is not None
@@ -117,7 +119,7 @@ def test_scorer(monkeypatch, correct, value):
 def test_unparseable_verdict_is_asked_again(monkeypatch):
     calls = _mock_grader(monkeypatch, "I cannot tell.", REPLY.format(correct="yes"))
     score = _score()
-    assert score.value == {"score": CORRECT, "confidence": 85}
+    assert score.value == {"score": CORRECT, "confidence": 85, "ungraded": 0}
     assert score.metadata is not None
     assert score.metadata["grader_attempts"] == 2
     # the same prompt, the reply, then the format asked for again
@@ -131,7 +133,7 @@ def test_no_verdict_after_every_attempt_is_incorrect(monkeypatch):
     calls = _mock_grader(monkeypatch, *(["no verdict"] * GRADER_ATTEMPTS))
     score = _score()
     # as upstream: no verdict -> incorrect, confidence 100 when the grader gives none
-    assert score.value == {"score": INCORRECT, "confidence": 100}
+    assert score.value == {"score": INCORRECT, "confidence": 100, "ungraded": 1}
     assert score.answer == "None"
     assert score.metadata is not None
     assert score.metadata["graded"] is False
@@ -162,9 +164,22 @@ def test_fields_of_a_markdown_reply(monkeypatch):
     reply = "**extracted_final_answer:** Paris\n\n**reasoning:** Same city.\n\n**correct:** yes\n\n**confidence:** 85%"
     _mock_grader(monkeypatch, reply)
     score = _score()
-    assert score.value == {"score": CORRECT, "confidence": 85}
+    assert score.value == {"score": CORRECT, "confidence": 85, "ungraded": 0}
     assert score.answer == "Paris"
     assert score.explanation == "Same city."
+
+
+def test_ungraded_share_in_an_eval(monkeypatch, tmp_path):
+    _mock_grader(monkeypatch, REPLY.format(correct="yes"), *(["no verdict"] * GRADER_ATTEMPTS))
+    task = Task(
+        dataset=[Sample(input="Q1", target="Paris"), Sample(input="Q2", target="Rome")], scorer=browse_comp_judge()
+    )
+    (log,) = inspect_eval(task, model="mockllm/model", log_dir=str(tmp_path), display="none", max_samples=1)
+    assert log.status == "success", log.error
+    assert log.results
+    metrics = {name: m.value for name, m in log.results.scores[0].metrics.items()}
+    assert metrics["browse_comp_accuracy"] == 0.5
+    assert metrics["browse_comp_ungraded"] == 0.5
 
 
 def test_missing_grader_role_fails_before_generation():

@@ -18,7 +18,8 @@ Same dataset, query prompt, grading prompt and metrics as upstream ``inspect_eva
   :class:`BrowseCompPolicy`, which keeps the agent away from copies of the benchmark. The agent is inspect's
   ``react()``, which ends by calling ``submit()``; only the submitted text is graded.
 
-Metrics: upstream's ``browse_comp_accuracy`` and ``calibration_error``. Sample metadata carries ``topic``.
+Metrics: upstream's ``browse_comp_accuracy`` and ``calibration_error``, and ``browse_comp_ungraded``, the share
+without a verdict. Sample metadata carries ``topic``.
 """
 
 import re
@@ -28,7 +29,7 @@ from inspect_ai import Task, task
 from inspect_ai.agent import AgentPrompt, AgentSubmit, as_solver, react
 from inspect_ai.dataset import Sample
 from inspect_ai.model import ChatMessageUser, GenerateConfig
-from inspect_ai.scorer import CORRECT, INCORRECT, Score, Scorer, Target, scorer
+from inspect_ai.scorer import CORRECT, INCORRECT, Metric, Score, Scorer, Target, aggregate, mean, metric, scorer
 from inspect_ai.solver import Generate, Solver, TaskState, generate, solver
 from inspect_ai.util import download
 from inspect_evals.browse_comp.browse_comp import (
@@ -151,7 +152,13 @@ def query_prompt() -> Solver:
     return solve
 
 
-@scorer(metrics=[browse_comp_accuracy(), calibration_error()])
+@metric
+def browse_comp_ungraded() -> Metric:
+    """Share of samples scored incorrect only because the judge gave no verdict: a judge alarm, 0 in a sound run."""
+    return aggregate("ungraded", agg=mean(), on_missing="skip")
+
+
+@scorer(metrics=[browse_comp_accuracy(), calibration_error(), browse_comp_ungraded()])
 def browse_comp_judge() -> Scorer:
     """Upstream's ``browse_comp_scorer``, on the ``grader`` role, asking again while the verdict is missing."""
 
@@ -168,6 +175,7 @@ def browse_comp_judge() -> Scorer:
             value={
                 "score": CORRECT if verdict == "yes" else INCORRECT,
                 "confidence": min(int(confidence_match.group(1)), 100) if confidence_match else 100,
+                "ungraded": int(verdict is None),
             },
             answer=answer_match.group(1).strip("*_`'\" \t") if answer_match else "None",
             explanation=reasoning_match.group(1).strip() if reasoning_match else "None",

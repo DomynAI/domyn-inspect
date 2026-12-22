@@ -25,7 +25,9 @@ Without it the run fails before the first generation. domyn-eval's recipes: `bro
 4. Upstream's grading prompt goes to the `grader` role. Its `correct: yes|no` gives the score, its `confidence:` the
    confidence used by the calibration error.
 
-Metrics, as upstream: `browse_comp_accuracy` and `calibration_error` (expected calibration error, 10 bins).
+Metrics: upstream's `browse_comp_accuracy` and `calibration_error` (expected calibration error, 10 bins), and
+`browse_comp_ungraded`, the share of samples scored incorrect only because the judge gave no verdict. It should be 0:
+otherwise check the judge before trusting the accuracy.
 
 ## Differences from upstream
 
