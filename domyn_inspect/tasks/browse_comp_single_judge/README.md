@@ -38,9 +38,9 @@ Metrics, as upstream: `browse_comp_accuracy` and `calibration_error` (expected c
   Chromium in Docker) are replaced by domyn-inspect's [`web_search` and `web_fetch`](../../tools/web.py): Brave Search,
   and pages or PDFs fetched as Markdown, both in the eval process.
 - **Anti-contamination policy** (`block_benchmark`, on by default): queries, search results, URLs (every redirect
-  included) and fetched pages matching `browse[ -_]?comp` are refused, which covers the dataset's canary, its CSV,
-  mirrors of the dataset and pages about the benchmark. Each block is logged as an `InfoEvent` with source
-  `browse_comp_single_judge/policy`. Upstream has no such filter.
+  included) and fetched pages matching `browse[\s_-]?comp(?![a-z])` are refused, which covers the dataset's canary, its
+  CSV, mirrors of the dataset and pages about the benchmark, but not "Browse companies". Each block is logged as an
+  `InfoEvent` with source `browse_comp_single_judge/policy`. Upstream has no such filter.
 - **Agent prompt**: upstream's browsing prompt, naming `web_fetch` instead of `web_browser`, plus the instruction to
   submit the answer in the format the question asks for.
 

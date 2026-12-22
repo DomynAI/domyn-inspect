@@ -230,6 +230,17 @@ def test_policy_blocks_the_benchmark(text):
     assert policy.check_page("", text) is not None
 
 
+@pytest.mark.parametrize(
+    "text", ["Browse companies", "browse components", "Browse Competitions", "https://example.com/browse-computers"]
+)
+def test_policy_allows_ordinary_pages(text):
+    policy = BrowseCompPolicy()
+    assert policy.check_query(text, "") is None
+    assert policy.check_result(text, text, text) is None
+    assert policy.check_url(text) is None
+    assert policy.check_page(text, text) is None
+
+
 def test_policy_urls():
     policy = BrowseCompPolicy()
     assert policy.check_url("https://openaipublic.blob.core.windows.net/simple-evals/browse_comp_test_set.csv")

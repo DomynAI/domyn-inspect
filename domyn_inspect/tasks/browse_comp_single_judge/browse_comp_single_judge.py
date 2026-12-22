@@ -174,10 +174,11 @@ class BrowseCompPolicy:
 
     The dataset's canary (``canary GUID browsecomp:...``), its CSV (``simple-evals/browse_comp_test_set.csv``), mirrors
     (e.g. Hugging Face datasets named browsecomp) and pages discussing the benchmark all name it: any query, search
-    result, URL or fetched page matching ``browse[ -_]?comp``, ignoring case, is refused.
+    result, URL or fetched page with ``browse comp``, ``browse_comp``, ``browse-comp`` or ``browsecomp``, ignoring case,
+    is refused. Not when a letter follows: "Browse companies" is a common link on ordinary pages.
     """
 
-    PATTERN = re.compile(r"browse[\s_-]?comp", re.IGNORECASE)
+    PATTERN = re.compile(r"browse[\s_-]?comp(?![a-z])", re.IGNORECASE)
     RULE = "browse_comp"
 
     def _check(self, *texts: str) -> Block | None:
