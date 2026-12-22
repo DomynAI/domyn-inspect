@@ -78,6 +78,7 @@ def http(monkeypatch):
 
     monkeypatch.setenv(web.USER_AGENT_ENV, USER_AGENT)
     monkeypatch.setenv(web.BRAVE_API_KEY_ENV, "test-key")
+    monkeypatch.setattr(web, "_search_pacer", web._SearchPacer())
     monkeypatch.setattr(web, "_resolve", _public)
     monkeypatch.setattr(web, "_in_worker", _inline)
     real_client = httpx.AsyncClient
@@ -197,6 +198,62 @@ def test_search_no_results_and_errors(http):
     http[web.BRAVE_SEARCH_URL] = httpx.Response(401, json={})
     with pytest.raises(ToolError, match="HTTP 401"):
         _run(web.web_search(20, 5)("x"))
+
+
+def test_searches_of_concurrent_samples_share_the_plans_rate(http):
+    served = []
+
+    class Results(httpx.Response):
+        """Brave's answer on a plan of 50 requests/s, noting when it was given."""
+
+        def json(self, **_kwargs):
+            served.append(time.monotonic())
+            return {"web": {"results": []}}
+
+    http[web.BRAVE_SEARCH_URL] = Results(200, content=b"{}", headers={"X-RateLimit-Limit": "50, 0"})
+
+    async def samples() -> list[ToolResult]:
+        # a tool per sample, all searching at once
+        return await asyncio.gather(*(web.web_search(20, 5)(f"query {i}") for i in range(11)))
+
+    assert asyncio.run(samples()) == ["No results."] * 11
+    # the second waits 1 s, the rate before the plan's is known; the others 1/50 s each
+    assert served[1] - served[0] > 0.9
+    assert 0.15 < served[-1] - served[1] < 5
+
+
+def test_a_rate_limit_holds_the_next_searches(monkeypatch):
+    monkeypatch.setattr(web.time, "monotonic", lambda: 100.0)
+    pacer = web._SearchPacer()
+    pacer.update(httpx.Response(429, headers={"X-RateLimit-Limit": "50, 0", "X-RateLimit-Reset": "3, 1419704"}))
+    assert pacer._next == 103
+    assert pacer._interval == 1 / 50
+    # no headers: 1 s, and the rate stays
+    pacer = web._SearchPacer()
+    pacer.update(httpx.Response(429))
+    assert pacer._next == 101
+    assert pacer._interval == 1
+
+
+def test_the_access_check_sets_the_rate(brave, monkeypatch):
+    monkeypatch.setattr(web, "_search_pacer", web._SearchPacer())
+    brave.append(httpx.Response(200, json={}, headers={"X-RateLimit-Limit": "20, 0"}))
+    web.check_web_access(5)
+    assert web._search_pacer._interval == 1 / 20
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [(429, {"error": {"code": "QUOTA_LIMITED"}}), (402, {"error": {"code": "CREDIT_EXHAUSTED"}})],
+)
+def test_an_exhausted_quota_is_not_retried(http, brave, status, body):
+    http[web.BRAVE_SEARCH_URL] = httpx.Response(status, json=body)
+    with pytest.raises(ToolError, match="quota is exhausted"):
+        _run(web.web_search(20, 5)("x"))
+    # nor does a run start on it
+    brave.append(httpx.Response(status, json=body))
+    with pytest.raises(RuntimeError, match="quota is exhausted"):
+        web.check_web_access(5)
 
 
 def test_search_needs_key(monkeypatch):

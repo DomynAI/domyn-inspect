@@ -139,6 +139,7 @@ def http(monkeypatch):
     async def inline(func, *args, **_kwargs):
         return func(*args)
 
+    monkeypatch.setattr(web, "_search_pacer", web._SearchPacer())
     monkeypatch.setattr(web, "_resolve", public)
     monkeypatch.setattr(web, "_in_worker", inline)
     real_client = httpx.AsyncClient

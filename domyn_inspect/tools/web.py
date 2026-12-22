@@ -29,8 +29,10 @@ import html
 import io
 import ipaddress
 import os
+import random
 import re
 import socket
+import time
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -60,8 +62,8 @@ MAX_FETCH_BYTES = 20 * 1024 * 1024
 MAX_REDIRECTS = 20
 # Processes converting pages at the same time, for all the samples of the run
 CONVERSION_WORKERS = 4
-# Brave's free and base plans allow ~1 request/s, so concurrent samples hit 429s.
 SEARCH_ATTEMPTS = 4
+MAX_SEARCH_PAUSE = 60.0
 # Removed from a page before its conversion. Not <form>, only its controls: ASP.NET sites wrap the whole body in one.
 PAGE_CHROME = [
     "script",
@@ -136,8 +138,8 @@ def require_env(name: str, what: str) -> str:
 def check_web_access(timeout: int) -> None:
     """Raise unless Brave Search answers ``$BRAVE_API_KEY``: call it at task creation, on the node that runs the eval.
 
-    One search request. A rate limit or a server error still proves the web is reachable; no answer or a rejected key
-    does not.
+    One search request. A rate limit or a server error still proves the web is reachable; no answer, a rejected key or
+    an exhausted quota (Brave's monthly quota, or its prepaid credit) does not.
     """
     api_key = require_env(BRAVE_API_KEY_ENV, "Brave Search API key")
     headers = {"Accept": "application/json", "X-Subscription-Token": api_key}
@@ -151,6 +153,10 @@ def check_web_access(timeout: int) -> None:
             "the model and judge endpoints in NO_PROXY."
         )
         raise RuntimeError(msg) from ex
+    _search_pacer.update(response)
+    if _quota_exhausted(response):
+        msg = f"The web tools: Brave Search answered HTTP {response.status_code}, the plan's quota is exhausted."
+        raise RuntimeError(msg)
     if response.status_code not in (200, 429) and response.status_code < 500:
         msg = f"The web tools: Brave Search answered HTTP {response.status_code}; check ${BRAVE_API_KEY_ENV}."
         raise RuntimeError(msg)
@@ -207,20 +213,77 @@ def web_search(
     return execute
 
 
+class _SearchPacer:
+    """Spaces the searches of every sample in the process to the rate the Brave plan allows.
+
+    It starts at 1 request/s, then follows the per-second limit in Brave's responses, the first of them being
+    ``check_web_access``'s. Other processes using the same key are not seen: their searches show up as rate limits,
+    which pause this one's.
+    """
+
+    def __init__(self) -> None:
+        self._interval = 1.0
+        self._next = 0.0  # time.monotonic() from which the next request may leave
+
+    async def wait(self) -> None:
+        """Sleep until this request's turn."""
+        # checked again after each sleep: another sample took the turn, or a rate limit moved it
+        while (delay := self._next - time.monotonic()) > 0:
+            await asyncio.sleep(delay)
+        self._next = time.monotonic() + self._interval
+
+    def update(self, response: httpx.Response) -> None:
+        """Take the rate from the response's headers; after a rate limit, hold the next requests until it resets."""
+        # one value per limit, the per-second one first: "50, 0"
+        if (limit := _first_number(response.headers.get("X-RateLimit-Limit"))) > 0:
+            self._interval = 1 / limit
+        if response.status_code == 429:
+            reset = _first_number(response.headers.get("X-RateLimit-Reset")) or 1.0
+            self._next = max(self._next, time.monotonic() + min(reset, MAX_SEARCH_PAUSE))
+
+
+_search_pacer = _SearchPacer()
+
+
+def _first_number(header: str | None) -> float:
+    """The first of a header's comma-separated numbers; 0 when there is none."""
+    match = re.match(r"\s*(\d+(?:\.\d+)?)", header or "")
+    return float(match.group(1)) if match else 0.0
+
+
+def _quota_exhausted(response: httpx.Response) -> bool:
+    """Whether Brave refused for want of quota or credit, which no retry solves, rather than for the request rate."""
+    if response.status_code == 402:
+        return True
+    if response.status_code != 429:
+        return False
+    try:
+        return response.json()["error"]["code"] == "QUOTA_LIMITED"
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
 async def _brave_search(query: str, count: int, timeout: int, api_key: str) -> list[tuple[str, str, str]]:
     """``(url, title, snippet)`` of Brave's web results, as text; rate limits and server errors retried."""
     headers = {"Accept": "application/json", "X-Subscription-Token": api_key}
     async with httpx.AsyncClient(timeout=timeout) as client:
         attempt = 1
         while True:
+            await _search_pacer.wait()
             try:
-                response = await client.get(BRAVE_SEARCH_URL, params={"q": query, "count": count}, headers=headers)
-            except (httpx.HTTPError, httpx.InvalidURL) as ex:
+                async with asyncio.timeout(timeout):
+                    response = await client.get(BRAVE_SEARCH_URL, params={"q": query, "count": count}, headers=headers)
+            except (httpx.HTTPError, httpx.InvalidURL, TimeoutError) as ex:
                 msg = f"Search failed: {type(ex).__name__}"
                 raise ToolError(msg) from ex
+            _search_pacer.update(response)
+            if _quota_exhausted(response):
+                msg = f"Search failed: HTTP {response.status_code}, the search quota is exhausted"
+                raise ToolError(msg)
             if (response.status_code != 429 and response.status_code < 500) or attempt == SEARCH_ATTEMPTS:
                 break
-            await asyncio.sleep(2 ** (attempt - 1))
+            # the jitter keeps samples that failed together from retrying together
+            await asyncio.sleep(2 ** (attempt - 1) * random.uniform(0.5, 1.5))
             attempt += 1
     if response.status_code != 200:
         msg = f"Search failed: HTTP {response.status_code}"
