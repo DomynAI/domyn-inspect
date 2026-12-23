@@ -379,7 +379,8 @@ async def _download(
             for _ in range(MAX_REDIRECTS + 1):
                 if policy and (block := policy.check_url(str(request.url))):
                     raise _BlockedError(str(request.url), block)
-                await _check_public(request.url.host)
+                # the encoded name httpx connects to: encoding ``url.host`` again can give another one ("faß" -> "fass")
+                await _check_public(request.url.raw_host.decode("ascii"))
                 response = await client.send(request, stream=True, follow_redirects=False)
                 try:
                     if response.next_request is None:

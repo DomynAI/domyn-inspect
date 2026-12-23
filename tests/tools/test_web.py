@@ -444,6 +444,20 @@ def test_fetch_refuses_a_redirect_to_a_non_public_address(http, monkeypatch):
         _run(web.web_fetch(60_000, 5)("https://example.com/go"))
 
 
+def test_fetch_checks_the_host_it_connects_to(http, monkeypatch):
+    """httpx connects to the IDNA 2008 name; Python's own encoding of ``fa\u00df`` is another host, ``fass``."""
+    resolved = []
+
+    async def resolve(host):
+        resolved.append(host)
+        return ["93.184.215.14"]
+
+    monkeypatch.setattr(web, "_resolve", resolve)
+    http["http://xn--fa-hia.example/"] = httpx.Response(200, text="page")
+    _run(web.web_fetch(60_000, 5)("http://xn--fa-hia.example/"))
+    assert resolved == ["xn--fa-hia.example"]
+
+
 def test_fetch_leaves_unresolved_names_to_the_proxy(http, monkeypatch):
     async def unresolved(_host):
         return []
