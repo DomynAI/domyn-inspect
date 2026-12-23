@@ -234,10 +234,44 @@ def test_web_task(monkeypatch, block_benchmark):
     assert task.message_limit == 40
     assert checked == [30]
     assert requires_grader(task)
-    assert task.config.max_tool_output is not None
-    assert task.config.max_tool_output > 60_000
     (policy,) = policies
     assert isinstance(policy, BrowseCompPolicy) if block_benchmark else policy is None
+
+
+@pytest.mark.usefixtures("fake_data")
+@pytest.mark.parametrize("submits", [True, False])
+def test_web_answer_is_graded_with_or_without_submit(monkeypatch, tmp_path, submits):
+    """Stopped by the message limit before ``submit()``, the agent is graded on its last turn."""
+    monkeypatch.setenv(web.BRAVE_API_KEY_ENV, "test-key")
+    monkeypatch.setenv(web.USER_AGENT_ENV, "browse-comp-test/1.0 (https://example.org)")
+    monkeypatch.setattr(module, "check_web_access", lambda _timeout: None)
+    turn = (
+        ModelOutput.for_tool_call("mockllm/model", "submit", {"answer": "Exact Answer: Paris"})
+        if submits
+        else ModelOutput.from_content("mockllm/model", "Exact Answer: Paris")
+    )
+    judge = get_model("mockllm/judge", custom_outputs=lambda messages, *_args: _judge(messages[-1].text), memoize=False)
+    (log,) = inspect_eval(
+        browse_comp_single_judge(web=True, message_limit=6),
+        model=get_model("mockllm/model", custom_outputs=[turn] * 10, memoize=False),
+        model_roles={"grader": judge},
+        log_dir=str(tmp_path),
+        display="none",
+    )
+    assert log.status == "success", log.error
+    assert log.samples
+    (sample,) = log.samples
+    assert (sample.limit is None) is submits
+    assert sample.output.completion == "Exact Answer: Paris"
+    assert sample.scores
+    assert sample.scores["browse_comp_judge"].value["score"] == CORRECT  # pyright: ignore[reportIndexIssue]
+
+
+def _judge(prompt: str) -> ModelOutput:
+    """``yes`` when the graded response, not only the question or the gold answer, says Paris."""
+    return ModelOutput.from_content(
+        "mockllm/judge", REPLY.format(correct="yes" if "Exact Answer: Paris" in prompt else "no")
+    )
 
 
 def test_web_task_needs_web_access(monkeypatch, fake_data):  # noqa: ARG001 -- the fixture patches the module

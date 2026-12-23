@@ -16,7 +16,8 @@ Same dataset, query prompt, grading prompt and metrics as upstream ``inspect_eva
 - **Web tools** (``web=true``): instead of upstream's ``web_search`` (OpenAI, Tavily or Google) and ``web_browser``,
   domyn-inspect's Brave ``web_search`` and ``web_fetch`` (``domyn_inspect.tools.web``), in the eval process, behind
   :class:`BrowseCompPolicy`, which keeps the agent away from copies of the benchmark. The agent is inspect's
-  ``react()``, which ends by calling ``submit()``; only the submitted text is graded.
+  ``react()``, which ends by calling ``submit()``. The submitted text is graded, or the agent's last turn if a limit
+  stops it before it submits.
 
 Metrics: upstream's ``browse_comp_accuracy`` and ``calibration_error``, and ``browse_comp_ungraded``, the share
 without a verdict. Sample metadata carries ``topic``.
@@ -28,7 +29,7 @@ from typing import Any
 from inspect_ai import Task, task
 from inspect_ai.agent import AgentPrompt, AgentSubmit, as_solver, react
 from inspect_ai.dataset import Sample
-from inspect_ai.model import ChatMessageUser, GenerateConfig
+from inspect_ai.model import ChatMessageUser
 from inspect_ai.scorer import CORRECT, INCORRECT, Metric, Score, Scorer, Target, aggregate, mean, metric, scorer
 from inspect_ai.solver import Generate, Solver, TaskState, generate, solver
 from inspect_ai.util import download
@@ -94,7 +95,7 @@ def browse_comp_single_judge(
     Args:
         web: Give the model ``web_search`` and ``web_fetch``, in a ``react()`` agent.
         message_limit: ``web`` only: messages per sample, the agent's turn budget.
-        tool_timeout: ``web`` only: seconds per web request.
+        tool_timeout: ``web`` only: seconds per search and per page fetched, redirects included.
         max_search_results: ``web`` only: results per web_search call, before filtering.
         max_fetch_chars: ``web`` only: web_fetch output cap, in characters.
         block_benchmark: ``web`` only: refuse queries, URLs and pages naming BrowseComp (see
@@ -128,8 +129,6 @@ def browse_comp_single_judge(
     return Task(
         solver=[require_grader(), query_prompt(), as_solver(agent)],
         message_limit=message_limit,
-        # bytes; inspect's 16 KiB default would cut web_fetch well below max_fetch_chars (UTF-8: <= 4 bytes/char)
-        config=GenerateConfig(max_tool_output=4 * max_fetch_chars + 1024),
         **common,
     )
 

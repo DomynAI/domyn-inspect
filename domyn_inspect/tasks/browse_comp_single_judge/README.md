@@ -20,8 +20,8 @@ Without it the run fails before the first generation. domyn-eval's recipes: `bro
 2. The run stops before any generation if the `grader` role is unbound.
 3. The question goes into upstream's query prompt (`Explanation`, `Exact Answer`, `Confidence`), then:
    - closed-book: one generation;
-   - `web=true`: inspect's `react()` agent with `web_search` and `web_fetch`, which ends by calling `submit()`. Only
-     the submitted text is graded.
+   - `web=true`: inspect's `react()` agent with `web_search` and `web_fetch`, which ends by calling `submit()`. The
+     submitted text is graded, or the last turn if a limit stops the agent first.
 4. Upstream's grading prompt goes to the `grader` role. Its `correct: yes|no` gives the score, its `confidence:` the
    confidence used by the calibration error.
 
@@ -44,6 +44,8 @@ otherwise check the judge before trusting the accuracy.
   included) and fetched pages matching `browse[\s_-]?comp(?![a-z])` are refused, which covers the dataset's canary, its
   CSV, mirrors of the dataset and pages about the benchmark, but not "Browse companies". Each block is logged as an
   `InfoEvent` with source `browse_comp_single_judge/policy`. Upstream has no such filter.
+- **No submission** (`web=true`): an agent stopped before it calls `submit()`, by the message limit for example, is
+  graded on its last turn. Models often write their final answer there without calling the tool.
 - **Agent prompt**: upstream's browsing prompt, naming `web_fetch` instead of `web_browser`, plus the instruction to
   submit the answer in the format the question asks for.
 
@@ -54,7 +56,7 @@ judge differ. Closed-book scores are close to 0 for most models (gpt-4o: 0.6% in
 
 - **`web`**: default `false`. Adds `web_search` and `web_fetch`, which need `BRAVE_API_KEY` (Brave Search API) and
   `USER_AGENT_ID` (a client name with contact details, e.g. `my-eval/1.0 (https://your.site; you@example.org)`).
-- **`message_limit`** (100) and **`tool_timeout`** (300 s per web request): `web=true` only.
+- **`message_limit`** (100) and **`tool_timeout`** (300 s per search and per page fetched): `web=true` only.
 - **`max_search_results`** (20) and **`max_fetch_chars`** (60,000): `web=true` only.
 - **`block_benchmark`**: default `true`, see above.
 
@@ -62,5 +64,9 @@ judge differ. Closed-book scores are close to 0 for most models (gpt-4o: 0.6% in
 
 The web tools run in the eval process. On a cluster whose compute nodes have no internet, give the job a forward
 proxy: set `HTTPS_PROXY` and `HTTP_PROXY` (and the lowercase variants) to its URL, with the nodes serving the model
-and judge in `NO_PROXY`. At task creation, `web=true` sends one Brave Search request and fails the run if it gets no
-answer or the key is rejected, so a job without web access fails before any generation.
+and judge in `NO_PROXY`. `web_fetch` refuses hosts that resolve to a non-public address, and leaves the names
+the node cannot resolve to the proxy, which should itself refuse internal destinations. The samples of a run share the
+Brave plan's rate limit, so a slow plan makes a slow run.
+
+At task creation, `web=true` sends one Brave Search request and fails the run if it gets no
+answer, the key is rejected or the plan's quota is exhausted, so a job without web access fails before any generation.
