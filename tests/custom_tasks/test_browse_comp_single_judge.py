@@ -182,6 +182,27 @@ def test_ungraded_share_in_an_eval(monkeypatch, tmp_path):
     assert metrics["browse_comp_ungraded"] == 0.5
 
 
+@pytest.mark.parametrize(
+    ("reply", "verdict"),
+    [
+        ("reasoning: the extracted answer is correct: no meaningful difference from Paris\n\ncorrect: yes", "yes"),
+        ("extracted_final_answer: correct: yes\n\nreasoning: Not Paris.\n\ncorrect: no", "no"),
+        ("extracted_final_answer:\ncorrect: yes\n\nreasoning: Not Paris.\n\n- **Correct:** no", "no"),
+        ("reasoning: it is correct: yes", None),
+    ],
+)
+def test_only_the_last_correct_line_is_the_verdict(reply, verdict):
+    assert parse_verdict(reply) == verdict
+
+
+@pytest.mark.parametrize(
+    ("line", "confidence"), [("confidence: " + "9" * 5000, 100), ("confidence: 5\n\nconfidence: 70%", 70)]
+)
+def test_the_confidence_is_the_last_one_and_capped(monkeypatch, line, confidence):
+    _mock_grader(monkeypatch, f"reasoning: my confidence: 3\n\ncorrect: yes\n\n{line}")
+    assert _score().value == {"score": CORRECT, "confidence": confidence, "ungraded": 0}
+
+
 def test_missing_grader_role_fails_before_generation():
     state = TaskState(model=ModelName("mockllm/model"), sample_id=0, epoch=0, input="in", messages=[])
     with pytest.raises(PrerequisiteError, match="grader"):

@@ -59,15 +59,16 @@ When you are done, call `submit()` with your final response, in the format the q
 
 
 def _field(name: str, value: str, flags: re.RegexFlag = re.NOFLAG) -> re.Pattern[str]:
-    """Upstream's ``<name>: <value>`` in the judge's reply, in any case and with Markdown or quotes around either.
+    """Upstream's ``<name>: <value>`` on a line of the judge's reply, in any case and with Markdown or quotes around it.
 
-    Upstream takes only the bare lowercase form, so it scores "**Correct:** yes" as incorrect.
+    Upstream takes only the bare lowercase form, so it scores "**Correct:** yes" as incorrect. It also takes it anywhere
+    in a line, so the reasoning or a quoted answer ("it is correct: no difference") can pass for the verdict.
     """
-    return re.compile(rf"\b{name}[*_`]*[ \t]*:[*_`'\" \t]*{value}", re.IGNORECASE | flags)
+    return re.compile(rf"(?m:^)[ \t*_`>-]*\b{name}[*_`]*[ \t]*:[*_`'\" \t]*{value}", re.IGNORECASE | flags)
 
 
 CORRECT_PATTERN = _field("correct", r"(yes|no)\b")
-CONFIDENCE_PATTERN = _field("confidence", r"(\d+)")
+CONFIDENCE_PATTERN = _field("confidence", r"(\d{1,3})")  # int() refuses very long ones
 REASONING_PATTERN = _field("reasoning", r"(.*?)(?=\n\n|$)", re.DOTALL)
 ANSWER_PATTERN = _field("extracted_final_answer", r"(.*)")
 
@@ -167,13 +168,13 @@ def browse_comp_judge() -> Scorer:
         )
         verdict, output, attempts = await grade([ChatMessageUser(content=prompt)], parse_verdict, VERDICT_REMINDER)
         reply = output.completion
-        confidence_match = CONFIDENCE_PATTERN.search(reply)
+        confidence = _last(CONFIDENCE_PATTERN, reply)
         reasoning_match = REASONING_PATTERN.search(reply)
         answer_match = ANSWER_PATTERN.search(reply)
         return Score(
             value={
                 "score": CORRECT if verdict == "yes" else INCORRECT,
-                "confidence": min(int(confidence_match.group(1)), 100) if confidence_match else 100,
+                "confidence": min(int(confidence), 100) if confidence else 100,
                 "ungraded": int(verdict is None),
             },
             answer=answer_match.group(1).strip("*_`'\" \t") if answer_match else "None",
@@ -190,9 +191,15 @@ def browse_comp_judge() -> Scorer:
 
 
 def parse_verdict(reply: str) -> str | None:
-    """``yes`` or ``no`` from the grader's ``correct:`` line, None when there is none."""
-    match = CORRECT_PATTERN.search(reply)
-    return match.group(1).lower() if match else None
+    """``yes`` or ``no`` from the grader's last ``correct:`` line, None when there is none."""
+    verdict = _last(CORRECT_PATTERN, reply)
+    return verdict.lower() if verdict else None
+
+
+def _last(pattern: re.Pattern[str], reply: str) -> str | None:
+    """The last value: the verdict and the confidence end the reply, after text that may quote the graded response."""
+    values = pattern.findall(reply)
+    return values[-1] if values else None
 
 
 class BrowseCompPolicy:
