@@ -23,6 +23,7 @@ from inspect_evals.browse_comp.utils import derive_key
 import domyn_inspect.tasks  # noqa: F401 -- registers every tasks/<task>/'s @task(s)
 from domyn_inspect import grader as grader_module
 from domyn_inspect.grader import GRADER_ATTEMPTS, require_grader, requires_grader
+from domyn_inspect.submission import SUBMITTED_STORE_KEY
 from domyn_inspect.tasks.browse_comp_single_judge.browse_comp_single_judge import (
     BrowseCompPolicy,
     browse_comp_judge,
@@ -284,6 +285,7 @@ def test_web_answer_is_graded_with_or_without_submit(monkeypatch, tmp_path, subm
     (sample,) = log.samples
     assert (sample.limit is None) is submits
     assert sample.output.completion == "Exact Answer: Paris"
+    assert sample.store[SUBMITTED_STORE_KEY] is submits
     assert sample.scores
     assert sample.scores["browse_comp_judge"].value["score"] == CORRECT  # pyright: ignore[reportIndexIssue]
 

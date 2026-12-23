@@ -47,6 +47,7 @@ otherwise check the judge before trusting the accuracy.
   `InfoEvent` with source `browse_comp_single_judge/policy`. Upstream has no such filter.
 - **No submission** (`web=true`): an agent stopped before it calls `submit()`, by the message limit for example, is
   graded on its last turn. Models often write their final answer there without calling the tool.
+  The sample's store has `domyn_inspect/submitted`, to count these.
 - **Agent prompt**: upstream's browsing prompt, naming `web_fetch` instead of `web_browser`, plus the instruction to
   submit the answer in the format the question asks for.
 

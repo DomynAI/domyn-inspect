@@ -27,7 +27,7 @@ import re
 from typing import Any
 
 from inspect_ai import Task, task
-from inspect_ai.agent import AgentPrompt, AgentSubmit, as_solver, react
+from inspect_ai.agent import as_solver
 from inspect_ai.dataset import Sample
 from inspect_ai.model import ChatMessageUser
 from inspect_ai.scorer import CORRECT, INCORRECT, Metric, Score, Scorer, Target, aggregate, mean, metric, scorer
@@ -46,6 +46,7 @@ from inspect_evals.browse_comp.utils import record_to_sample
 from inspect_evals.utils import load_csv_dataset
 
 from domyn_inspect.grader import REQUIRES_GRADER, grade, require_grader
+from domyn_inspect.submission import submitting_agent
 from domyn_inspect.tools.web import Block, check_web_access, web_fetch, web_search
 
 BLOCK_SOURCE = "browse_comp_single_judge/policy"
@@ -116,14 +117,13 @@ def browse_comp_single_judge(
         return Task(solver=[require_grader(), query_prompt(), generate()], **common)
 
     policy = BrowseCompPolicy() if block_benchmark else None
-    agent = react(
-        prompt=AgentPrompt(instructions=WEB_INSTRUCTIONS),
-        tools=[
+    agent = submitting_agent(
+        WEB_INSTRUCTIONS,
+        [
             web_search(max_search_results, tool_timeout, policy, BLOCK_SOURCE),
             web_fetch(max_fetch_chars, tool_timeout, policy, BLOCK_SOURCE),
         ],
-        submit=AgentSubmit(answer_only=True),
-        truncation="auto",
+        grade_last_turn=True,
     )
     # a run without web access would score the agent's guesses: fail now, on the node that runs the eval
     check_web_access(tool_timeout)
