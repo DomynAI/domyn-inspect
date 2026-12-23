@@ -193,8 +193,9 @@ class ModelConfig:
 
 
 # The defaults of [judge] and [user] that differ from a model's, filled in under what they set: a looping judge would
-# otherwise write up to its whole context window into the conversation.
-ROLE_MODEL_DEFAULTS: dict[str, Any] = {"generation": {"context": {"max_tokens": 4096}}}
+# otherwise write up to its whole context window into the conversation. domyn-eval's ROLE_MAX_TOKENS: at 4096 a thinking
+# tau2 user simulator ran out in 6% of its telecom turns.
+ROLE_MODEL_DEFAULTS: dict[str, Any] = {"generation": {"context": {"max_tokens": 8192}}}
 
 
 @dataclass

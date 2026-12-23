@@ -163,7 +163,7 @@ url = "http://<node>:9001/v1"
 # temperature = 0.0              # the default; a table keeps it unless it sets its own
 #
 # [judge.generation.context]
-# max_tokens = 4096              # the default cap on each role's generation; 0 lets the server budget each
+# max_tokens = 8192              # the default cap on each role's generation; 0 lets the server budget each
 
 # [user]                         # optional: another model for the user role
 # path = "Qwen/Qwen3.5-4B"
@@ -180,7 +180,7 @@ num_threads = 100                # concurrent requests to the endpoint
 `user` and `grader` are inspect model roles: any task that calls `get_model(role="user")` or
 `get_model(role="grader")` gets the model playing it. The user role is played by `[user]`, else `[judge]`, else the
 model under test (self-play); the grader role by `[judge]`, else by the model under test. Each samples with its role's table of its model's generation, e.g.
-`[user.generation.user]`, over that model's mode, capped by its `context.max_tokens`: 4096 by default for `[judge]` and
+`[user.generation.user]`, over that model's mode, capped by its `context.max_tokens`: 8192 by default for `[judge]` and
 `[user]`, but the model's own in self-play.
 
 LongBench v2 cuts the middle of a prompt longer than its `max_prompt_tokens` argument, as upstream does: its first

@@ -35,7 +35,7 @@ def _load_with(tmp_path, extra: str):
 @pytest.mark.parametrize(
     ("judge", "expected"),
     [
-        ("", 4096),
+        ("", 8192),
         ("[judge.generation.context]\nmax_tokens = 1024\n", 1024),
         ("[judge.generation.context]\nmax_tokens = 0\n", None),
     ],
@@ -92,7 +92,7 @@ def test_the_judge_inherits_nothing_from_the_evaluated_models_generation(tmp_pat
         assert (model.config.top_p, model.config.extra_body) == (None, None)
 
 
-@pytest.mark.parametrize(("judge", "expected"), [("", 4096), ("[judge.generation.context]\nmax_tokens = 1024\n", 1024)])
+@pytest.mark.parametrize(("judge", "expected"), [("", 8192), ("[judge.generation.context]\nmax_tokens = 1024\n", 1024)])
 def test_run_eval_passes_the_judge_params_to_the_roles(tmp_path, monkeypatch, judge, expected):
     cfg = _load_with(tmp_path, judge)
     captured = {}
@@ -155,7 +155,7 @@ def test_a_user_model_plays_the_user_and_the_judge_grades(user_model_cfg):
     roles = runner._build_model_roles(user_model_cfg, client_timeout=1.0)
     user, grader = roles["user"], roles["grader"]
     assert ("dummy/user-model" in user.name, user.api.base_url) == (True, "http://localhost:9997/v1")
-    assert (user.config.temperature, user.config.max_tokens) == (0.5, 4096)  # its own table, the role models' cap
+    assert (user.config.temperature, user.config.max_tokens) == (0.5, 8192)  # its own table, the role models' cap
     assert ("dummy/judge-model" in grader.name, grader.api.base_url) == (True, "http://localhost:9998/v1")
 
 
