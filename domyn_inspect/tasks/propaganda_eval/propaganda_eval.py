@@ -46,7 +46,7 @@ Differences from upstream:
   request would fail. A reply that carries an
   error (e.g. a context-length rejection) ends the attempts. ``grade.py`` also waits between attempts, which changes
   no grade;
-- the judge's token cap is the ``[judge]`` role's own (``[judge.generation.context] max_tokens``, 4096 by default),
+- the judge's token cap is the ``[judge]`` role's own (``[judge.generation.context] max_tokens``),
   not ``grade.py``'s ``--max-tokens`` default of 1000: a reasoning judge can spend 1000 tokens on reasoning alone and
   return no verdict, so raise it there for one (the parity runs used 65536); the task's ``judge_max_tokens``
   overrides it;
