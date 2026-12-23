@@ -13,6 +13,8 @@ from inspect_ai.util import store
 
 # Store key: whether the sample's agent called submit(). Kept in the log with the sample.
 SUBMITTED_STORE_KEY = "domyn_inspect/submitted"
+# Store key: the answer it passed to submit(), None until then.
+ANSWER_STORE_KEY = "domyn_inspect/submitted_answer"
 
 
 @agent
@@ -36,14 +38,20 @@ def submitting_agent(instructions: str, tools: Sequence[Tool]) -> Agent:
 
     async def execute(state: AgentState) -> AgentState:
         store().set(SUBMITTED_STORE_KEY, value=False)
+        store().set(ANSWER_STORE_KEY, None)
         try:
             return await inner(state)
         finally:
             # also when a limit's exception goes through: the sample is still scored, on this state
-            if not store().get(SUBMITTED_STORE_KEY):
+            answer = store().get(ANSWER_STORE_KEY)
+            if answer is None:
                 transcript().info("The agent stopped without calling submit(): graded as giving no answer.")
+            # react() records the answer after the turn's tool results: a limit they reach stops it before that
+            if state.output.completion != (answer or ""):
                 last = state.output
-                state.output = ModelOutput.from_content(last.model, "", stop_reason=last.stop_reason)
+                # no choices when it stopped before its first turn
+                stop_reason = last.stop_reason if last.choices else "stop"
+                state.output = ModelOutput.from_content(last.model, answer or "", stop_reason=stop_reason)
 
     return execute
 
@@ -56,7 +64,9 @@ def _submit() -> Tool:
         Args:
             answer: Submitted answer.
         """
-        store().set(SUBMITTED_STORE_KEY, value=True)
+        if not store().get(SUBMITTED_STORE_KEY):  # of two calls in a turn, react() takes the first
+            store().set(SUBMITTED_STORE_KEY, value=True)
+            store().set(ANSWER_STORE_KEY, answer)
         return answer
 
     return execute
