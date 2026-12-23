@@ -18,7 +18,7 @@ ANSWER_STORE_KEY = "domyn_inspect/submitted_answer"
 
 
 @agent
-def submitting_agent(instructions: str, tools: Sequence[Tool]) -> Agent:
+def submitting_agent(instructions: str, tools: Sequence[Tool], *, grade_last_turn: bool = False) -> Agent:
     """Inspect's ``react()`` agent, whose output is what it passes to ``submit()``, or empty if it never calls it.
 
     ``react()`` alone leaves its last turn as the output when a limit (messages, tokens, time, context window) or
@@ -28,6 +28,8 @@ def submitting_agent(instructions: str, tools: Sequence[Tool]) -> Agent:
     Args:
         instructions: The agent's instructions, which should tell it to call ``submit()``.
         tools: The agent's tools, ``submit()`` aside.
+        grade_last_turn: Without a submission, leave the last turn as the output, as ``react()`` does. For tasks whose
+            models often write their final answer without calling ``submit()``.
     """
     inner = react(
         prompt=AgentPrompt(instructions=instructions),
@@ -45,7 +47,10 @@ def submitting_agent(instructions: str, tools: Sequence[Tool]) -> Agent:
             # also when a limit's exception goes through: the sample is still scored, on this state
             answer = store().get(ANSWER_STORE_KEY)
             if answer is None:
-                transcript().info("The agent stopped without calling submit(): graded as giving no answer.")
+                graded = "graded on its last turn" if grade_last_turn else "graded as giving no answer"
+                transcript().info(f"The agent stopped without calling submit(): {graded}.")
+                if grade_last_turn:
+                    answer = state.output.completion
             # react() records the answer after the turn's tool results: a limit they reach stops it before that
             if state.output.completion != (answer or ""):
                 last = state.output

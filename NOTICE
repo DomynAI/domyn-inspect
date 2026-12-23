@@ -94,3 +94,14 @@ Source: https://github.com/centerforaisafety/hle (commit 22ed3074b1e7b134bcbc090
 Included in (verbatim): domyn_inspect/tasks/hle_tools_singularity/data/blocklist.json,
 domyn_inspect/tasks/hle_tools_singularity/data/requirements-tools.txt
 License text: domyn_inspect/tasks/hle_tools_singularity/LICENSE
+
+---
+
+inspect_evals (BrowseComp)
+Copyright (c) 2024 UK AI Security Institute
+License: MIT
+Source: https://github.com/UKGovernmentBEIS/inspect_evals (src/inspect_evals/browse_comp, release 0.22.0)
+
+Included in (adapted, the browsing agent prompt and the grader-reply parsing of browse_comp_scorer):
+domyn_inspect/tasks/browse_comp_single_judge/browse_comp_single_judge.py
+License text: domyn_inspect/tasks/browse_comp_single_judge/LICENSE
