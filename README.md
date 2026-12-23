@@ -263,7 +263,10 @@ def hello_world():
 ```
 
 Export it from the folder's `__init__.py`, and add its tests under `tests/custom_tasks/`. Tasks that need a sandbox can
-use the Docker-free Singularity backend in [`domyn_inspect/sandboxes/`](domyn_inspect/sandboxes/README.md).
+use the Docker-free Singularity backend in [`domyn_inspect/sandboxes/`](domyn_inspect/sandboxes/README.md). Tasks whose
+agent needs the web can use `web_search` (Brave Search, `BRAVE_API_KEY`) and `web_fetch` (`USER_AGENT_ID`) from
+[`domyn_inspect/tools/web.py`](domyn_inspect/tools/web.py). They run in the eval process, without a sandbox, and can
+take a `WebPolicy` that refuses queries, URLs and pages (e.g. `hle_tools_singularity`'s CAIS blocklist).
 
 ---
 
@@ -279,8 +282,8 @@ Each task is built once online, which caches its dataset, then again with the Hu
 compute node. The script exits 1 if any task fails either pass, so a job is not submitted only to fail later. Assets a
 task fetches while it runs, rather than when it is built, are not covered.
 
-This includes Singularity images. A task that builds its image when it is built (`scicode_singularity`, and
-`livecodebench`)
+This includes Singularity images. A task that builds its image when it is built (`scicode_singularity`,
+`hle_tools_singularity` and `livecodebench`)
 gets it built by the prefetch. An image the sandbox pulls when the run starts (`image="docker://..."`) does not: pull it
 beforehand into the `INSPECT_SINGULARITY_SIF_DIR` the job will use (e.g. `bigcodebench_singularity`,
 `swe_bench_singularity`, whose READMEs show how).
